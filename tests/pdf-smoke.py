@@ -49,13 +49,21 @@ def make_inputs(folder):
     c.drawImage(str(img), 0, 0, width=550, height=175)
     c.showPage()
     c.save()
-    return pdf, scan, ocr
+    one_line = folder / "one-line.pdf"
+    c = canvas.Canvas(str(one_line))
+    c.drawString(32, 365, "ONE EDITABLE LINE")
+    c.save()
+    blank = folder / "blank.pdf"
+    c = canvas.Canvas(str(blank))
+    c.showPage()
+    c.save()
+    return pdf, scan, ocr, one_line, blank
 
 
 def test():
     with tempfile.TemporaryDirectory() as tmp, sync_playwright() as p:
         root = Path(tmp)
-        pdf, scan, ocr = make_inputs(root)
+        pdf, scan, ocr, one_line, blank = make_inputs(root)
         options = {"args": ["--no-sandbox", "--disable-dev-shm-usage"]}
         if os.environ.get("CHROMIUM_PATH"):
             options["executable_path"] = os.environ["CHROMIUM_PATH"]
@@ -69,7 +77,7 @@ def test():
         sent_files = []
         page.on("request", lambda request: sent_files.append(request.url) if request.method not in ("GET", "HEAD", "OPTIONS") else None)
         page.goto(BASE, wait_until="domcontentloaded", timeout=60000)
-        for name, source in [("PDF to Word", pdf), ("PDF to JPG", pdf), ("Compress PDF", scan), ("OCR PDF", ocr)]:
+        for name, source in [("PDF to Word", pdf), ("PDF to Word", one_line), ("PDF to JPG", pdf), ("Compress PDF", scan), ("OCR PDF", ocr)]:
             page.locator(".tool-card").filter(has=page.locator("strong", has_text=name)).click()
             page.locator("#pdfInput").set_input_files(source)
             page.wait_for_function('!document.querySelector("#convertButton").hidden && !document.querySelector("#convertButton").disabled && ["Download","Try again"].includes(document.querySelector("#convertButton").textContent)', timeout=120000)
@@ -83,8 +91,11 @@ def test():
             if name == "PDF to Word":
                 z = zipfile.ZipFile(io.BytesIO(body))
                 doc = z.read("word/document.xml")
-                assert b"Grand Total" in doc and b"125.00" in doc and b"<w:tbl>" in doc, doc[:3000]
-                assert b"<w:tab/>" in doc and b">\t</w:t>" not in doc
+                if source == one_line:
+                    assert b"ONE EDITABLE LINE" in doc, doc[:3000]
+                else:
+                    assert b"Grand Total" in doc and b"125.00" in doc and b"<w:tbl>" in doc, doc[:3000]
+                    assert b"<w:tab/>" in doc and b">\t</w:t>" not in doc
             elif name == "PDF to JPG":
                 z = zipfile.ZipFile(io.BytesIO(body))
                 with Image.open(io.BytesIO(z.read("page-001.jpg"))) as image:
@@ -98,6 +109,16 @@ def test():
                     text = check_output(["pdftotext", "-", "-"], input=body)
                     assert b"WORKSPACE SAMPLE" in text and b"LOCAL PDF CHECK" in text, text
             print("PASS", name, len(body), flush=True)
+            page.locator("#closeConverter").click()
+        for source in (blank, ocr):
+            page.locator(".tool-card").filter(has=page.locator("strong", has_text="PDF to Word")).click()
+            page.locator("#pdfInput").set_input_files(source)
+            error = page.locator("#converterError")
+            error.wait_for(state="visible", timeout=120000)
+            assert "does not contain selectable text" in error.inner_text()
+            assert "use OCR first" in error.inner_text()
+            assert page.locator("#convertButton").inner_text() == "Try again"
+            print("PASS", "PDF-to-Word rejects", source.name, flush=True)
             page.locator("#closeConverter").click()
         assert not sent_files, sent_files
         browser.close()

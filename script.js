@@ -1448,8 +1448,8 @@ async function pdfToWordEditable(file) {
     await pdf.loadingTask.destroy();
   }
 
-  if(totalTextItems<2) {
-    throw new Error("This PDF does not contain enough selectable text to create an editable Word document. It may be scanned; use OCR first.");
+  if(totalTextItems===0) {
+    throw new Error("This PDF does not contain selectable text to create an editable Word document. It may be scanned; use OCR first.");
   }
 
   if(totalNativeTables===0) {
