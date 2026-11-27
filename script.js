@@ -1590,7 +1590,7 @@ let officeEnginePromise = null;
 let officeWorkerBlobUrl = null;
 
 const OFFICE_WASM_BASE = "https://matbeedotcom.github.io/libreoffice-document-converter/wasm/";
-const OFFICE_WORKER_BUNDLE = "https://cdn.jsdelivr.net/npm/@matbee/libreoffice-converter@2.7.2/dist/browser.worker.global.js";
+const OFFICE_WORKER_BUNDLE = "https://unpkg.com/@matbee/libreoffice-converter@2.7.2/dist/browser.worker.global.js";
 
 async function getLibreOfficeEngine() {
   if (officeEngine) return officeEngine;
@@ -1633,10 +1633,10 @@ async function getLibreOfficeEngine() {
       }
 
       candidate = new library.WorkerBrowserConverter({
-        sofficeJs: "/wasm/soffice.js",
+        sofficeJs: new URL("/wasm/soffice.js", window.location.origin).href,
         sofficeWasm: OFFICE_WASM_BASE + "soffice.wasm",
         sofficeData: OFFICE_WASM_BASE + "soffice.data",
-        sofficeWorkerJs: "/wasm/soffice.worker.js",
+        sofficeWorkerJs: new URL("/wasm/soffice.worker.js", window.location.origin).href,
         browserWorkerJs: officeWorkerBlobUrl,
         verbose: false,
         onProgress: info => {
