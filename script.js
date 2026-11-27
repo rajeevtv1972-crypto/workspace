@@ -211,7 +211,7 @@ function getPDFLib() {
 }
 async function loadPdfJs(file) {
   if (!window.pdfjsLib) throw new Error("The PDF reader could not load. Check your internet connection and refresh.");
-  return await pdfjsLib.getDocument({ data: new Uint8Array(await file.arrayBuffer()), isOffscreenCanvasSupported: false }).promise;
+  return await pdfjsLib.getDocument({ data: new Uint8Array(await file.arrayBuffer()), isOffscreenCanvasSupported: false, isEvalSupported: false }).promise;
 }
 function getResolvedPdfFonts(page, content) {
   const resolved = {};
