@@ -22,7 +22,7 @@ Text and table cells are real Word content. Users can select and edit paragraphs
 
 ## Browser libraries and Word-to-PDF runtime
 
-The static page loads PDF.js, docx.js, pdf-lib, JSZip and Tesseract.js from versioned public CDNs. Word-to-PDF pins `@matbee/libreoffice-converter` v2.7.2 and its worker bundle from jsDelivr/esm.sh. The small Emscripten loader and pthread worker are hosted same-origin in `/wasm/`; the larger WebAssembly and filesystem binaries are fetched from the matching v2.7.2 GitHub Pages runtime at `https://matbeedotcom.github.io/libreoffice-document-converter/wasm/`.
+The static page loads docx.js, pdf-lib, JSZip and Tesseract.js from public CDNs. PDF tools that need rendering load the pinned PDF.js 6.5.438 legacy module and matching worker on demand; both come from the same versioned CDN package. Word-to-PDF pins `@matbee/libreoffice-converter` v2.7.2 and its worker bundle from jsDelivr/esm.sh. The small Emscripten loader and pthread worker are hosted same-origin in `/wasm/`; the larger WebAssembly and filesystem binaries are fetched from the matching v2.7.2 GitHub Pages runtime at `https://matbeedotcom.github.io/libreoffice-document-converter/wasm/`.
 
 The document being converted remains in the browser. The LibreOffice engine is cached by the browser after its first download.
 
@@ -42,3 +42,7 @@ Cloudflare Pages must serve the site with `Cross-Origin-Opener-Policy: same-orig
 - OCR is English-only in this first version and may misread low-quality scans.
 - Compression rasterizes text and may not reduce PDFs that are already compact.
 - Large PDFs can use significant browser memory. The tool UI applies per-tool page and file-size limits.
+
+## PDF reader smoke test
+
+With Playwright, Pillow, ReportLab, Poppler and DejaVu Sans installed, serve the repository root and run `python tests/pdf-smoke.py`. Set `WORKSPACE_URL` for a deployed site and optionally `CHROMIUM_PATH` for an existing browser. The test creates synthetic local files and checks editable Word tables, image rendering, compression and searchable OCR output.

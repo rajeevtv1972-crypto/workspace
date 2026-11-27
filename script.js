@@ -63,8 +63,21 @@ let conversionComplete = false;
 let readyBlob = null;
 let readyFilename = "";
 
-if (window.pdfjsLib) {
-  pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+const PDF_JS_ROOT = "https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/";
+let pdfjsLib;
+let pdfJsLoading;
+function getPdfJs() {
+  if (!pdfJsLoading) {
+    pdfJsLoading = import(PDF_JS_ROOT + "legacy/build/pdf.min.mjs").then(reader => {
+      reader.GlobalWorkerOptions.workerSrc = PDF_JS_ROOT + "legacy/build/pdf.worker.min.mjs";
+      pdfjsLib = reader;
+      return reader;
+    }).catch(() => {
+      pdfJsLoading = undefined;
+      throw new Error("The PDF reader could not load. Check your internet connection and try again.");
+    });
+  }
+  return pdfJsLoading;
 }
 
 function openTool(toolName) {
@@ -210,8 +223,24 @@ function getPDFLib() {
   return window.PDFLib;
 }
 async function loadPdfJs(file) {
-  if (!window.pdfjsLib) throw new Error("The PDF reader could not load. Check your internet connection and refresh.");
-  return await pdfjsLib.getDocument({ data: new Uint8Array(await file.arrayBuffer()), isOffscreenCanvasSupported: false, isEvalSupported: false }).promise;
+  const reader = await getPdfJs();
+  const task = reader.getDocument({
+    data: new Uint8Array(await file.arrayBuffer()),
+    isEvalSupported: false,
+    isOffscreenCanvasSupported: false,
+    disableWorkerRendering: true,
+    cMapUrl: PDF_JS_ROOT + "cmaps/",
+    cMapPacked: true,
+    standardFontDataUrl: PDF_JS_ROOT + "standard_fonts/",
+    wasmUrl: PDF_JS_ROOT + "wasm/",
+    iccUrl: PDF_JS_ROOT + "iccs/"
+  });
+  try {
+    return await task.promise;
+  } catch (error) {
+    await task.destroy().catch(() => {});
+    throw error;
+  }
 }
 function getResolvedPdfFonts(page, content) {
   const resolved = {};
@@ -493,7 +522,7 @@ function mergePdfLineSegments(segments, orientation) {
 
 function detectPdfTableRegions(operatorList, pageHeight, content) {
   const OPS = pdfjsLib.OPS;
-  if (!OPS || OPS.constructPath === undefined || OPS.rectangle === undefined) return [];
+  if (!OPS || OPS.constructPath === undefined) return [];
 
   const horizontalSegments = [];
   const verticalSegments = [];
@@ -516,11 +545,12 @@ function detectPdfTableRegions(operatorList, pageHeight, content) {
       matrix = multiplyPdfMatrices(matrix,args);
       continue;
     }
-    if (fn !== OPS.constructPath || !args[0] || !args[1]) continue;
-
-    const pathOps = args[0];
-    const pathArgs = args[1];
-    let cursor = 0;
+    if (fn !== OPS.constructPath || typeof args[0] !== "number") continue;
+    // PDF.js 6.5 packs its DrawOPS and coordinates into a single float buffer.
+    // Only painted outlines provide table rules; ignore unpainted clip paths.
+    if (args[0] === OPS.endPath) continue;
+    const path = args[1]?.[0];
+    if (!ArrayBuffer.isView(path)) continue;
     let currentPoint = null;
     let subpathStart = null;
 
@@ -541,40 +571,22 @@ function detectPdfTableRegions(operatorList, pageHeight, content) {
       }
     };
 
-    for (const pathOp of pathOps) {
-      if (pathOp === OPS.rectangle) {
-        const x = Number(pathArgs[cursor++]);
-        const y = Number(pathArgs[cursor++]);
-        const width = Number(pathArgs[cursor++]);
-        const height = Number(pathArgs[cursor++]);
-        if (![x,y,width,height].every(Number.isFinite)) continue;
-
-        const p1=[x,y], p2=[x+width,y], p3=[x+width,y+height], p4=[x,y+height];
-        addSegment(p1,p2);
-        addSegment(p2,p3);
-        addSegment(p3,p4);
-        addSegment(p4,p1);
-        currentPoint=p1;
-        subpathStart=p1;
-      } else if(pathOp===OPS.moveTo) {
-        const x=Number(pathArgs[cursor++]), y=Number(pathArgs[cursor++]);
-        currentPoint=[x,y];
-        subpathStart=currentPoint;
-      } else if(pathOp===OPS.lineTo) {
-        const x=Number(pathArgs[cursor++]), y=Number(pathArgs[cursor++]);
-        const next=[x,y];
-        if(currentPoint) addSegment(currentPoint,next);
+    const draw = { move:0, line:1, cubic:2, quadratic:3, close:4 };
+    for (let cursor=0; cursor<path.length;) {
+      const op = path[cursor++];
+      if (op===draw.move || op===draw.line) {
+        const next=[path[cursor++],path[cursor++]];
+        if (!next.every(Number.isFinite)) break;
+        if (op===draw.move) subpathStart=next;
+        else if (currentPoint) addSegment(currentPoint,next);
         currentPoint=next;
-      } else if(pathOp===OPS.closePath) {
-        if(currentPoint && subpathStart) addSegment(currentPoint,subpathStart);
+      } else if (op===draw.close) {
+        if (currentPoint && subpathStart) addSegment(currentPoint,subpathStart);
         currentPoint=subpathStart;
-      } else if(pathOp===OPS.curveTo) {
-        cursor+=6;
-        currentPoint=null;
-      } else if(pathOp===OPS.curveTo2 || pathOp===OPS.curveTo3) {
-        cursor+=4;
-        currentPoint=null;
-      }
+      } else if (op===draw.cubic || op===draw.quadratic) {
+        cursor+=op===draw.cubic?6:4;
+        currentPoint=cursor<=path.length?[path[cursor-2],path[cursor-1]]:null;
+      } else break;
     }
   }
 
@@ -1234,7 +1246,7 @@ function makeFlowTextParagraph(line) {
 
   for(const item of items) {
     if(previousRight===null) {
-      runs.push(new docx.TextRun({text:"\t"}));
+      runs.push(new docx.TextRun({children:[new docx.Tab()]}));
       tabStops.push({
         type:docx.TabStopType?.LEFT || "left",
         position:Math.max(120,Math.round(item.x*20))
@@ -1242,7 +1254,7 @@ function makeFlowTextParagraph(line) {
     } else {
       const gap=item.x-previousRight;
       if(gap>Math.max(8,item.font.size*0.7)) {
-        runs.push(new docx.TextRun({text:"\t"}));
+        runs.push(new docx.TextRun({children:[new docx.Tab()]}));
         tabStops.push({
           type:docx.TabStopType?.LEFT || "left",
           position:Math.max(120,Math.round(item.x*20))
@@ -1300,7 +1312,7 @@ async function pdfToWordEditable(file) {
   if (!window.docx) throw new Error("The Word generator could not load. Refresh the page and try again.");
   const pdf = await loadPdfJs(file);
   if (pdf.numPages > 20) {
-    await pdf.destroy();
+    await pdf.loadingTask.destroy();
     throw new Error("PDF-to-Word conversion is limited to 20 pages. Split the PDF into smaller files and convert each part.");
   }
 
@@ -1433,7 +1445,7 @@ async function pdfToWordEditable(file) {
       page.cleanup();
     }
   } finally {
-    await pdf.destroy();
+    await pdf.loadingTask.destroy();
   }
 
   if(totalTextItems<2) {
@@ -1516,20 +1528,23 @@ async function compressPDF(file) {
   const { PDFDocument } = getPDFLib();
   const quality = Number(document.getElementById("compressQuality").value);
   const pdf = await loadPdfJs(file);
-  if (pdf.numPages > 50) { await pdf.destroy(); throw new Error("Compression is limited to 50 pages per file."); }
+  if (pdf.numPages > 50) { await pdf.loadingTask.destroy(); throw new Error("Compression is limited to 50 pages per file."); }
   const output = await PDFDocument.create();
-  for (let i=1;i<=pdf.numPages;i++) {
-    setProgress(5+(i-1)/pdf.numPages*82,"Optimizing page "+i+" of "+pdf.numPages+"…");
-    const page = await pdf.getPage(i);
-    const rendered = await renderPdfPage(page,1.45);
-    const jpg = rendered.canvas.toDataURL("image/jpeg",quality);
-    const bytes = Uint8Array.from(atob(jpg.split(",")[1]),c=>c.charCodeAt(0));
-    const image = await output.embedJpg(bytes);
-    const outPage = output.addPage([rendered.viewport.width/1.45,rendered.viewport.height/1.45]);
-    outPage.drawImage(image,{x:0,y:0,width:outPage.getWidth(),height:outPage.getHeight()});
-    rendered.canvas.width=1; rendered.canvas.height=1; page.cleanup();
+  try {
+    for (let i=1;i<=pdf.numPages;i++) {
+      setProgress(5+(i-1)/pdf.numPages*82,"Optimizing page "+i+" of "+pdf.numPages+"…");
+      const page = await pdf.getPage(i);
+      const rendered = await renderPdfPage(page,1.45);
+      const jpg = rendered.canvas.toDataURL("image/jpeg",quality);
+      const bytes = Uint8Array.from(atob(jpg.split(",")[1]),c=>c.charCodeAt(0));
+      const image = await output.embedJpg(bytes);
+      const outPage = output.addPage([rendered.viewport.width/1.45,rendered.viewport.height/1.45]);
+      outPage.drawImage(image,{x:0,y:0,width:outPage.getWidth(),height:outPage.getHeight()});
+      rendered.canvas.width=1; rendered.canvas.height=1; page.cleanup();
+    }
+  } finally {
+    await pdf.loadingTask.destroy();
   }
-  await pdf.destroy();
   const optimized = new Blob([await output.save({useObjectStreams:true})],{type:"application/pdf"});
   if (optimized.size >= file.size) {
     throw new Error("This PDF is already smaller than the compressed version we can create in your browser. Your original file has not been changed.");
@@ -1538,17 +1553,20 @@ async function compressPDF(file) {
 }
 async function pdfToJpg(file) {
   const pdf = await loadPdfJs(file);
-  if (pdf.numPages > 50) { await pdf.destroy(); throw new Error("Image conversion is limited to 50 pages."); }
+  if (pdf.numPages > 50) { await pdf.loadingTask.destroy(); throw new Error("Image conversion is limited to 50 pages."); }
   const zip = new JSZip();
-  for (let i=1;i<=pdf.numPages;i++) {
-    setProgress(5+(i-1)/pdf.numPages*85,"Rendering page "+i+" of "+pdf.numPages+"…");
-    const page = await pdf.getPage(i);
-    const {canvas}=await renderPdfPage(page,2);
-    const data=canvas.toDataURL("image/jpeg",0.92).split(",")[1];
-    zip.file("page-"+String(i).padStart(3,"0")+".jpg",data,{base64:true});
-    canvas.width=1;canvas.height=1;page.cleanup();
+  try {
+    for (let i=1;i<=pdf.numPages;i++) {
+      setProgress(5+(i-1)/pdf.numPages*85,"Rendering page "+i+" of "+pdf.numPages+"…");
+      const page = await pdf.getPage(i);
+      const {canvas}=await renderPdfPage(page,2);
+      const data=canvas.toDataURL("image/jpeg",0.92).split(",")[1];
+      zip.file("page-"+String(i).padStart(3,"0")+".jpg",data,{base64:true});
+      canvas.width=1;canvas.height=1;page.cleanup();
+    }
+  } finally {
+    await pdf.loadingTask.destroy();
   }
-  await pdf.destroy();
   setProgress(95,"Packaging JPG images…");
   return await zip.generateAsync({type:"blob"});
 }
@@ -1707,7 +1725,7 @@ async function ocrPDF(file) {
   const originalBytes=await file.arrayBuffer();
   const output=await PDFDocument.load(originalBytes);
   const pdf=await loadPdfJs(file);
-  if(pdf.numPages>15){await pdf.destroy();throw new Error("OCR is limited to 15 pages to protect your browser's memory.");}
+  if(pdf.numPages>15){await pdf.loadingTask.destroy();throw new Error("OCR is limited to 15 pages to protect your browser's memory.");}
   const font=await output.embedFont(StandardFonts.Helvetica);
   let worker;
   try {
@@ -1723,19 +1741,29 @@ async function ocrPDF(file) {
       const target=output.getPage(i-1);
       const size=target.getSize();
       target.drawImage(image,{x:0,y:0,width:size.width,height:size.height});
-      const words=(recognized.data.words||[]).filter(word=>word.text&&word.bbox);
-      for(const word of words){
-        const sx=size.width/canvas.width, sy=size.height/canvas.height;
-        const x=Math.max(0,word.bbox.x0*sx);
-        const y=Math.max(0,size.height-word.bbox.y1*sy);
-        const fontSize=Math.max(3,Math.min(18,(word.bbox.y1-word.bbox.y0)*sy));
-        try { target.drawText(word.text,{x,y,size:fontSize,font,opacity:0}); } catch (_) { /* skip unsupported glyphs */ }
+      // Place each recognized line as one searchable run. Independent word
+      // boxes gave different baselines and caused PDF readers to scramble phrases.
+      const sx=size.width/canvas.width, sy=size.height/canvas.height;
+      const lines=recognized.data.lines || [];
+      for (const line of lines) {
+        const text=String(line.text || "").replace(/\s+/g," ").trim();
+        const box=line.bbox;
+        if (!text || !box) continue;
+        const x=Math.max(0,box.x0*sx);
+        const y=Math.max(0,size.height-box.y1*sy);
+        try {
+          const width=Math.min(size.width-x,(box.x1-box.x0)*sx);
+          const height=(box.y1-box.y0)*sy;
+          if (!(width>0 && height>0)) continue;
+          const fontSize=Math.min(height,width/font.widthOfTextAtSize(text,1));
+          target.drawText(text,{x,y,size:fontSize,font,opacity:0});
+        } catch (_) { /* unsupported glyphs in the English text layer */ }
       }
       canvas.width=1;canvas.height=1;sourcePage.cleanup();
     }
   } finally {
     if(worker) await worker.terminate();
-    await pdf.destroy();
+    await pdf.loadingTask.destroy();
   }
   return new Blob([await output.save({useObjectStreams:true})],{type:"application/pdf"});
 }
