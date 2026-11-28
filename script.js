@@ -1728,6 +1728,7 @@ async function ocrPDF(file) {
   if(pdf.numPages>15){await pdf.loadingTask.destroy();throw new Error("OCR is limited to 15 pages to protect your browser's memory.");}
   const font=await output.embedFont(StandardFonts.Helvetica);
   let worker;
+  let placedLines=0;
   try {
     worker=await Tesseract.createWorker("eng");
     for(let i=1;i<=pdf.numPages;i++){
@@ -1757,6 +1758,7 @@ async function ocrPDF(file) {
           if (!(width>0 && height>0)) continue;
           const fontSize=Math.min(height,width/font.widthOfTextAtSize(text,1));
           target.drawText(text,{x,y,size:fontSize,font,opacity:0});
+          placedLines++;
         } catch (_) { /* unsupported glyphs in the English text layer */ }
       }
       canvas.width=1;canvas.height=1;sourcePage.cleanup();
@@ -1765,6 +1767,7 @@ async function ocrPDF(file) {
     if(worker) await worker.terminate();
     await pdf.loadingTask.destroy();
   }
+  if(!placedLines) throw new Error("No searchable text could be added. Try a clearer scan with printed English text. If you can already select the text, OCR is not needed.");
   return new Blob([await output.save({useObjectStreams:true})],{type:"application/pdf"});
 }
 

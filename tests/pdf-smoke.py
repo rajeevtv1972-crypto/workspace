@@ -5,6 +5,7 @@ import random
 import tempfile
 import zipfile
 from pathlib import Path
+from subprocess import check_output
 
 from PIL import Image, ImageDraw, ImageFont
 from playwright.sync_api import sync_playwright
@@ -57,13 +58,18 @@ def make_inputs(folder):
     c = canvas.Canvas(str(blank))
     c.showPage()
     c.save()
-    return pdf, scan, ocr, one_line, blank
+    blank_scan = folder / "blank-scan.pdf"
+    Image.new("RGB", (1100, 350), "white").save(img)
+    c = canvas.Canvas(str(blank_scan), pagesize=(550, 175))
+    c.drawImage(str(img), 0, 0, width=550, height=175)
+    c.save()
+    return pdf, scan, ocr, one_line, blank, blank_scan
 
 
 def test():
     with tempfile.TemporaryDirectory() as tmp, sync_playwright() as p:
         root = Path(tmp)
-        pdf, scan, ocr, one_line, blank = make_inputs(root)
+        pdf, scan, ocr, one_line, blank, blank_scan = make_inputs(root)
         options = {"args": ["--no-sandbox", "--disable-dev-shm-usage"]}
         if os.environ.get("CHROMIUM_PATH"):
             options["executable_path"] = os.environ["CHROMIUM_PATH"]
@@ -105,7 +111,6 @@ def test():
                 if name == "Compress PDF":
                     assert len(body) < source.stat().st_size
                 else:
-                    from subprocess import check_output
                     text = check_output(["pdftotext", "-", "-"], input=body)
                     assert b"WORKSPACE SAMPLE" in text and b"LOCAL PDF CHECK" in text, text
             print("PASS", name, len(body), flush=True)
@@ -120,6 +125,21 @@ def test():
             assert page.locator("#convertButton").inner_text() == "Try again"
             print("PASS", "PDF-to-Word rejects", source.name, flush=True)
             page.locator("#closeConverter").click()
+        page.locator(".tool-card").filter(has=page.locator("strong", has_text="OCR PDF")).click()
+        page.locator("#pdfInput").set_input_files(blank_scan)
+        button = page.locator("#convertButton")
+        page.wait_for_function("""["Download","Try again"].includes(document.querySelector("#convertButton").textContent)
+            && !document.querySelector("#convertButton").hidden""", timeout=120000)
+        if button.inner_text() == "Download":
+            with page.expect_download() as pending:
+                button.click()
+            body = Path(pending.value.path()).read_bytes()
+            text = check_output(["pdftotext", "-", "-"], input=body)
+            raise AssertionError(("Blank scan was offered as searchable", text))
+        assert button.inner_text() == "Try again"
+        assert "No searchable text could be added" in page.locator("#converterError").inner_text()
+        assert "clearer scan with printed English text" in page.locator("#converterError").inner_text()
+        print("PASS", "OCR rejects blank image-only scan", flush=True)
         assert not sent_files, sent_files
         browser.close()
 
