@@ -62,6 +62,7 @@ let converting = false;
 let conversionComplete = false;
 let readyBlob = null;
 let readyFilename = "";
+let readyOption = null;
 
 const PDF_JS_ROOT = "https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/";
 let pdfjsLib;
@@ -1804,8 +1805,17 @@ document.getElementById("removeFile").addEventListener("click",resetTool);
 ["dragleave","drop"].forEach(type=>uploadZone.addEventListener(type,event=>{event.preventDefault();uploadZone.classList.remove("dragover");}));
 uploadZone.addEventListener("drop",event=>showFiles(event.dataTransfer.files));
 
+function currentProcessingOption() {
+  return toolOptions.querySelector("input, select")?.value ?? null;
+}
+
+toolOptions.addEventListener("change", () => {
+  if (chosenFiles.length) startProcessing();
+});
+
 async function startProcessing() {
   if (!chosenFiles.length || converting) return;
+  const optionAtStart = currentProcessingOption();
   converting = true;
   conversionComplete = false;
   readyBlob = null;
@@ -1825,14 +1835,17 @@ async function startProcessing() {
       throw new Error("The conversion did not produce a valid file. Please try again.");
     }
 
+    if (optionAtStart !== currentProcessingOption()) return;
     readyBlob = result.blob;
     readyFilename = result.name;
+    readyOption = optionAtStart;
     conversionComplete = true;
     setProgress(100, "Processing complete. Your file is ready to download.");
     convertButton.textContent = "Download";
     convertButton.disabled = false;
     convertButton.hidden = false;
   } catch (error) {
+    if (optionAtStart !== currentProcessingOption()) return;
     readyBlob = null;
     readyFilename = "";
     conversionComplete = false;
@@ -1847,12 +1860,13 @@ async function startProcessing() {
     document.getElementById("removeFile").disabled = false;
     pdfInput.disabled = false;
     dialog.classList.remove("busy");
+    if (optionAtStart !== currentProcessingOption()) startProcessing();
   }
 }
 
 convertButton.addEventListener("click", async () => {
   // Conversion has already finished. Download only after an explicit click.
-  if (conversionComplete && readyBlob) {
+  if (conversionComplete && readyBlob && readyOption === currentProcessingOption()) {
     downloadBlob(readyBlob, readyFilename);
     convertButton.textContent = "Download again";
     return;
