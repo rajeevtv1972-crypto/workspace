@@ -4,8 +4,8 @@
   "description": "A private browser-based PDF toolbox",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0d1530",
-  "theme_color": "#111a35",
+  "background_color": "#f8f7f1",
+  "theme_color": "#ffdb43",
   "icons": [
     {
       "src": "/favicon.svg",

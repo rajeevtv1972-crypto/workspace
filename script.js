@@ -1,31 +1,59 @@
 const cards = [...document.querySelectorAll(".tool-card")];
 const search = document.getElementById("toolSearch");
 const emptyState = document.getElementById("emptyState");
-const toast = document.getElementById("toast");
-let toastTimer;
+const filters = document.querySelector(".filters");
+const glider = document.getElementById("glider");
+let selectedFilter = filters.querySelector("[aria-pressed=true]");
+const help = document.getElementById("help");
+
+function alignFilter() {
+  glider.style.width = selectedFilter.offsetWidth + "px";
+  glider.style.transform = "translateX(" + selectedFilter.offsetLeft + "px)";
+  filters.classList.add("ready");
+}
 
 function updateTools() {
-  const query = search.value.trim().toLowerCase();
+  const words = search.value.toLowerCase().trim().split(/\s+/);
+  const category = selectedFilter.dataset.filter;
   let visible = 0;
   cards.forEach(card => {
-    const matchesSearch = !query || card.dataset.name.includes(query) || card.innerText.toLowerCase().includes(query);
-    card.hidden = !matchesSearch;
-    if (matchesSearch) visible++;
+    const terms = (card.dataset.name + " " + card.textContent).toLowerCase();
+    card.hidden = (category !== "all" && category !== card.dataset.category) ||
+      !words.every(word => terms.includes(word));
+    if (!card.hidden) visible++;
   });
   emptyState.hidden = visible !== 0;
 }
 
-search.addEventListener("input", updateTools);
-document.getElementById("year").textContent = new Date().getFullYear();
-
-function showToast(message) {
-  toast.textContent = message;
-  toast.classList.add("show");
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => toast.classList.remove("show"), 2600);
+function filterBy(button) {
+  selectedFilter.setAttribute("aria-pressed", "false");
+  selectedFilter = button;
+  button.setAttribute("aria-pressed", "true");
+  alignFilter();
+  updateTools();
 }
 
+filters.querySelectorAll("button").forEach(button => button.onclick = () => filterBy(button));
+new ResizeObserver(alignFilter).observe(filters);
+document.fonts.ready.then(alignFilter);
+search.addEventListener("input", updateTools);
+document.getElementById("clearSearch").onclick = () => {
+  search.value = "";
+  filterBy(filters.querySelector("button"));
+  search.focus();
+};
+if (/Mac|iPhone|iPad/.test(navigator.platform)) document.querySelector("kbd").textContent = "⌘ K";
+document.getElementById("helpButton").onclick = () => help.showModal();
+document.getElementById("year").textContent = new Date().getFullYear();
 
+const reveal = new IntersectionObserver(entries => {
+  for (const entry of entries) {
+    if (!entry.isIntersecting) continue;
+    entry.target.classList.add("reveal");
+    reveal.unobserve(entry.target);
+  }
+});
+cards.forEach(card => reveal.observe(card));
 
 const overlay = document.getElementById("converterOverlay");
 const dialog = overlay.querySelector(".converter-dialog");
@@ -39,22 +67,30 @@ const progressBar = document.getElementById("progressBar");
 const toolOptions = document.getElementById("toolOptions");
 const toolTitle = document.getElementById("converterTitle");
 const converterToolIcon = document.getElementById("converterToolIcon");
-const TOOL_ICON_IDS = {"PDF to Word":"i-pdf-word","Merge PDF":"i-merge","Split PDF":"i-split","Compress PDF":"i-compress","Word to PDF":"i-word-pdf","PDF to JPG":"i-pdf-image","JPG to PDF":"i-image-pdf","Rotate PDF":"i-rotate","OCR PDF":"i-ocr"};
+const fileOrder = document.getElementById("fileOrder");
+const closeButton = document.getElementById("closeConverter");
+let openerCard;
+let rangeTimer;
+let pageCount = 0;
 const toolDescription = document.querySelector(".converter-heading p");
 const uploadStrong = uploadZone.querySelector("strong");
 const uploadHint = document.getElementById("uploadHint");
 const chooseFileButton = document.getElementById("chooseFile");
 
+const pageTool = { accept: ".pdf,application/pdf", kind: "pdf", multiple: false, hint: "PDF · Up to 20 MB · 100 pages maximum" };
 const TOOL_CONFIG = {
-  "PDF to Word": { accept: ".pdf,application/pdf", kind: "pdf", multiple: false, hint: "PDF · Up to 20 MB · 20 pages maximum", description: "Convert selectable PDF text into editable Word paragraphs and native tables. Preserve real images separately; no OCR.", button: "Convert to Word" },
-  "Merge PDF": { accept: ".pdf,application/pdf", kind: "pdf", multiple: true, hint: "Select 2–10 PDF files · Up to 20 MB each", description: "Combine multiple PDFs into one document.", button: "Merge PDFs" },
-  "Split PDF": { accept: ".pdf,application/pdf", kind: "pdf", multiple: false, hint: "PDF · Up to 20 MB · 100 pages maximum", description: "Choose the pages you want in a new PDF.", button: "Split PDF" },
-  "Compress PDF": { accept: ".pdf,application/pdf", kind: "pdf", multiple: false, hint: "PDF · Up to 20 MB · 50 pages maximum", description: "Reduce file size by rebuilding pages as optimized images.", button: "Compress PDF" },
-  "Word to PDF": { accept: ".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document", kind: "docx", multiple: false, hint: "DOCX · Up to 25 MB · First use downloads a ~240 MB engine, then it is cached", description: "Convert DOCX with LibreOffice for much stronger Word layout, image, shape and page fidelity.", button: "Convert to PDF" },
-  "PDF to JPG": { accept: ".pdf,application/pdf", kind: "pdf", multiple: false, hint: "PDF · Up to 20 MB · 50 pages maximum", description: "Turn each PDF page into a high-quality JPG image.", button: "Convert to JPG" },
-  "JPG to PDF": { accept: ".jpg,.jpeg,.png,image/jpeg,image/png", kind: "image", multiple: true, hint: "JPG or PNG · Select up to 25 images", description: "Combine images into a single PDF document.", button: "Create PDF" },
-  "Rotate PDF": { accept: ".pdf,application/pdf", kind: "pdf", multiple: false, hint: "PDF · Up to 20 MB · 100 pages maximum", description: "Rotate every page in your PDF.", button: "Rotate PDF" },
-  "OCR PDF": { accept: ".pdf,application/pdf", kind: "pdf", multiple: false, hint: "Scanned PDF · Up to 15 pages · 20 MB", description: "Recognize scanned text and create a searchable PDF. English OCR is enabled in this version.", button: "Make searchable PDF" }
+  "Delete pages": { ...pageTool, description: "Choose pages to remove. The remaining pages stay in their original order." },
+  "Page numbers": { ...pageTool, description: "Add numbers at the top or bottom center of every page, starting at 1." },
+  "PDF to Text": { ...pageTool, description: "Save selectable text as a plain text file. For scans, use OCR PDF first." },
+  "PDF to Word": { accept: ".pdf,application/pdf", kind: "pdf", multiple: false, hint: "PDF · Up to 20 MB · 20 pages maximum", description: "Convert selectable PDF text into editable Word paragraphs and native tables. Scans need OCR first." },
+  "Merge PDF": { accept: ".pdf,application/pdf", kind: "pdf", multiple: true, hint: "Select 2–10 PDF files · Up to 20 MB each", description: "Combine multiple PDFs into one document." },
+  "Split PDF": { ...pageTool, description: "Choose the pages you want in a new PDF." },
+  "Compress PDF": { accept: ".pdf,application/pdf", kind: "pdf", multiple: false, hint: "PDF · Up to 20 MB · 50 pages maximum", description: "Reduce file size by rebuilding pages as optimized images." },
+  "Word to PDF": { accept: ".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document", kind: "docx", multiple: false, hint: "DOCX · Up to 25 MB · First use downloads a ~240 MB engine, then it is cached", description: "Convert a DOCX to PDF on your device using LibreOffice." },
+  "PDF to JPG": { accept: ".pdf,application/pdf", kind: "pdf", multiple: false, hint: "PDF · Up to 20 MB · 50 pages maximum", description: "Turn each PDF page into a high-quality JPG image." },
+  "JPG to PDF": { accept: ".jpg,.jpeg,.png,image/jpeg,image/png", kind: "image", multiple: true, hint: "Up to 25 JPG or PNG images · 15 MB each", description: "Combine images into a single PDF document." },
+  "Rotate PDF": { ...pageTool, description: "Rotate every page in your PDF." },
+  "OCR PDF": { accept: ".pdf,application/pdf", kind: "pdf", multiple: false, hint: "Scanned PDF · Up to 15 pages · 20 MB", description: "Recognize scanned text and create a searchable PDF. English OCR is enabled in this version." }
 };
 let activeTool = "PDF to Word";
 let chosenFiles = [];
@@ -63,6 +99,40 @@ let conversionComplete = false;
 let readyBlob = null;
 let readyFilename = "";
 let readyOption = null;
+
+// Keep browsing and searching independent of the conversion libraries.
+const libraries = {
+  PDFLib: "pdf-lib@1.17.1/dist/pdf-lib.min.js",
+  JSZip: "jszip@3.10.2/dist/jszip.min.js",
+  Tesseract: "tesseract.js@5/dist/tesseract.min.js",
+  docx: "docx@8.5.0/build/index.umd.js"
+};
+const toolLibraries = {
+  "PDF to Word": ["docx"],
+  "PDF to Text": [],
+  "Word to PDF": ["JSZip"],
+  "PDF to JPG": ["JSZip"],
+  "OCR PDF": ["Tesseract", "PDFLib"]
+};
+const loading = new Map();
+function loadLibrary(name) {
+  if (window[name]) return;
+  if (!loading.has(name)) {
+    const script = document.createElement("script");
+    script.crossOrigin = "anonymous";
+    script.src = "https://cdn.jsdelivr.net/npm/" + libraries[name];
+    const request = new Promise((resolve, reject) => {
+      script.onerror = () => reject(new Error("Could not load the conversion tool. Check your connection and try again."));
+      script.onload = () => window[name] ? resolve() : script.onerror();
+      document.head.append(script);
+    });
+    loading.set(name, request.finally(() => {
+      script.remove();
+      loading.delete(name);
+    }));
+  }
+  return loading.get(name);
+}
 
 const PDF_JS_ROOT = "https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/";
 let pdfjsLib;
@@ -81,15 +151,18 @@ function getPdfJs() {
   return pdfJsLoading;
 }
 
-function openTool(toolName) {
+function openTool(toolName, card) {
+  openerCard = card;
+  document.querySelectorAll("header,main,footer").forEach(node => node.inert = true);
   activeTool = toolName;
   const config = TOOL_CONFIG[toolName];
   overlay.classList.add("open");
   overlay.setAttribute("aria-hidden", "false");
   document.body.style.overflow = "hidden";
   toolTitle.textContent = toolName;
-  const iconId = TOOL_ICON_IDS[toolName] || "i-brand";
-  converterToolIcon.innerHTML = '<svg aria-hidden="true"><use href="#' + iconId + '"></use></svg>';
+  const icon = card.querySelector(".tool-icon");
+  converterToolIcon.className = icon.className;
+  converterToolIcon.replaceChildren(icon.firstElementChild.cloneNode(true));
   toolDescription.textContent = config.description;
   uploadStrong.textContent = config.multiple ? "Choose files or drop them here" : "Choose a file or drop it here";
   uploadHint.textContent = config.hint;
@@ -98,14 +171,25 @@ function openTool(toolName) {
   pdfInput.multiple = config.multiple;
   resetTool();
   renderToolOptions();
+  dialog.scrollTop = 0;
+  chooseFileButton.focus({preventScroll:true});
 }
 function closeTool() {
   if (converting) return;
+  resetTool();
+  document.querySelectorAll("header,main,footer").forEach(node => node.inert = false);
+  openerCard.focus({preventScroll:true});
   overlay.classList.remove("open");
   overlay.setAttribute("aria-hidden", "true");
   document.body.style.overflow = "";
 }
 function resetTool() {
+  clearTimeout(rangeTimer);
+  pageCount = 0;
+  fileOrder.replaceChildren();
+  fileOrder.hidden = true;
+  document.getElementById("pageChoices")?.remove();
+  document.getElementById("removeFile").disabled = false;
   chosenFiles = [];
   conversionComplete = false;
   readyBlob = null;
@@ -128,8 +212,14 @@ function resetTool() {
 function renderToolOptions() {
   toolOptions.innerHTML = "";
   toolOptions.hidden = true;
-  if (activeTool === "Split PDF") {
-    toolOptions.innerHTML = '<label class="option-field"><span>Pages to extract</span><input id="splitRange" type="text" value="1-" placeholder="Example: 1, 3-5"><small>Use page numbers and ranges, separated by commas. Leave as 1- for all pages.</small></label>';
+  if (activeTool === "Split PDF" || activeTool === "Delete pages") {
+    const remove = activeTool === "Delete pages";
+    toolOptions.innerHTML = `<label class="option-field"><span>Pages to ${remove ? "delete" : "extract"}</span>
+      <input id="splitRange" type="text" autocomplete="off" value="${remove ? "" : "1-"}" placeholder="1, 3-5">
+      <small>Tap page numbers or enter ranges like 1, 3-5. ${remove ? "Keep at least one page." : "Use 1- for all pages."}</small></label>`;
+    toolOptions.hidden = false;
+  } else if (activeTool === "Page numbers") {
+    toolOptions.innerHTML = '<label class="option-field"><span>Position</span><select id="numberPosition"><option value="bottom">Bottom center</option><option value="top">Top center</option></select></label>';
     toolOptions.hidden = false;
   } else if (activeTool === "Rotate PDF") {
     toolOptions.innerHTML = '<label class="option-field"><span>Rotation</span><select id="rotateAngle"><option value="90">90° clockwise</option><option value="180">180°</option><option value="270">90° counter-clockwise</option></select></label>';
@@ -140,6 +230,7 @@ function renderToolOptions() {
   }
 }
 function formatBytes(bytes) {
+  if (bytes < 1024) return bytes + " B";
   return bytes < 1024 * 1024 ? (bytes / 1024).toFixed(0) + " KB" : (bytes / (1024 * 1024)).toFixed(2) + " MB";
 }
 function fileExtension(name) {
@@ -150,6 +241,7 @@ function validateFiles(files) {
   const config = TOOL_CONFIG[activeTool];
   if (!files.length) return "Please choose a file first.";
   if (activeTool === "Merge PDF" && files.length < 2) return "Choose at least two PDFs to merge.";
+  if (!config.multiple && files.length > 1) return "Choose just one file for this tool.";
   if (files.length > (config.multiple ? (activeTool === "JPG to PDF" ? 25 : 10) : 1)) {
     return activeTool === "JPG to PDF" ? "Choose no more than 25 images." : "Choose no more than 10 files.";
   }
@@ -198,8 +290,39 @@ function showFiles(fileList) {
   document.getElementById("selectedFileName").textContent = files.length === 1 ? files[0].name : files.length + " files selected";
   const total = files.reduce((sum, file) => sum + file.size, 0);
   document.getElementById("selectedFileSize").textContent = files.length === 1 ? formatBytes(total) : formatBytes(total) + " total";
+  selectedFile.querySelector(".selected-file-icon").textContent = {pdf:"PDF", image:"IMG", docx:"DOCX"}[TOOL_CONFIG[activeTool].kind];
   selectedFile.hidden = false;
+  if (files.length > 1) renderFileOrder();
   startProcessing();
+}
+
+function renderFileOrder() {
+  fileOrder.hidden = false;
+  fileOrder.replaceChildren();
+  chosenFiles.forEach((file, index) => {
+    const row = document.createElement("li");
+    const label = document.createElement("span");
+    label.textContent = (index + 1) + ". " + file.name;
+    label.title = file.name;
+    row.append(label);
+    for (const direction of [-1, 1]) {
+      const button = document.createElement("button");
+      button.title = direction < 0 ? "Move up" : "Move down";
+      button.textContent = direction < 0 ? "↑" : "↓";
+      button.setAttribute("aria-label", button.title + " " + file.name);
+      const target = index + direction;
+      button.disabled = !chosenFiles[target];
+      button.onclick = () => {
+        if (converting) return;
+        [chosenFiles[index], chosenFiles[target]] = [chosenFiles[target], file];
+        renderFileOrder();
+        fileOrder.children[target].querySelector("button:enabled").focus();
+        startProcessing();
+      };
+      row.append(button);
+    }
+    fileOrder.append(row);
+  });
 }
 function setProgress(percent, message) {
   progressBar.classList.remove("indeterminate");
@@ -1433,8 +1556,9 @@ async function pdfToWordEditable(file) {
         properties:{
           page:{
             size:{
-              width:Math.round(pageWidth*20),
-              height:Math.round(pageHeight*20),
+              // docx swaps the supplied dimensions for landscape sections.
+              width:Math.round(Math.min(pageWidth,pageHeight)*20),
+              height:Math.round(Math.max(pageWidth,pageHeight)*20),
               orientation:pageWidth>pageHeight?"landscape":"portrait"
             },
             margin:{top:0,right:0,bottom:0,left:0,header:0,footer:0}
@@ -1483,11 +1607,11 @@ async function mergePDF(files) {
   return new Blob([await output.save({useObjectStreams:true})],{type:"application/pdf"});
 }
 function parsePageRange(value, count) {
-  const text = (value || "").trim() || "1-" + count;
+  const text = value.trim();
   const output = new Set();
   for (const token of text.split(",")) {
     const part = token.trim();
-    if (!part) continue;
+    if (!part) throw new Error("Enter a page number after each comma.");
     const match = part.match(/^(\d+)\s*(?:-\s*(\d*)\s*)?$/);
     if (!match) throw new Error("Use page numbers such as 1, 3-5, or 1-.");
     const start = Number(match[1]);
@@ -1498,19 +1622,110 @@ function parsePageRange(value, count) {
   if (!output.size) throw new Error("Enter at least one page number.");
   return [...output].sort((a,b)=>a-b);
 }
-async function splitPDF(file) {
+async function loadPageDocument(file) {
+  const pdf = await getPDFLib().PDFDocument.load(await file.arrayBuffer());
+  if (pdf.getPageCount() > 100) throw new Error("Choose a PDF with 100 pages or fewer.");
+  return pdf;
+}
+
+function syncPageChoices() {
+  const range = document.getElementById("splitRange");
+  let indices = [];
+  if (range.value.trim()) {
+    try { indices = parsePageRange(range.value, pageCount); } catch { /* Show errors when processing. */ }
+  }
+  const selected = new Set(indices);
+  document.querySelectorAll("#pageChoices button").forEach((button, i) => {
+    button.setAttribute("aria-pressed", String(selected.has(i)));
+  });
+}
+
+function renderPageChoices(count, remove) {
+  if (pageCount === count) return;
+  pageCount = count;
+  const range = document.getElementById("splitRange");
+  const choices = document.createElement("div");
+  choices.id = "pageChoices";
+  choices.classList.toggle("remove", remove);
+  for (let page = 1; page <= count; page++) {
+    const button = document.createElement("button");
+    button.textContent = page;
+    button.setAttribute("aria-label", (remove ? "Delete page " : "Extract page ") + page);
+    button.onclick = () => {
+      button.setAttribute("aria-pressed", String(button.getAttribute("aria-pressed") !== "true"));
+      range.value = [...choices.querySelectorAll("[aria-pressed=true]")].map(item => item.textContent).join(", ");
+      range.dispatchEvent(new Event("input", { bubbles:true }));
+    };
+    choices.append(button);
+  }
+  toolOptions.append(choices);
+  syncPageChoices();
+}
+
+async function splitPDF(file, remove = false) {
   const { PDFDocument } = getPDFLib();
-  const source = await PDFDocument.load(await file.arrayBuffer());
-  const indices = parsePageRange(document.getElementById("splitRange").value,source.getPageCount());
+  const source = await loadPageDocument(file);
+  renderPageChoices(source.getPageCount(), remove);
+  const range = document.getElementById("splitRange").value;
+  if (!range.trim()) return null;
+  let indices = parsePageRange(range, source.getPageCount());
+  if (remove) {
+    const excluded = new Set(indices);
+    indices = source.getPageIndices().filter(i => !excluded.has(i));
+    if (!indices.length) throw new Error("Keep at least one page in the PDF.");
+  }
   const output = await PDFDocument.create();
   const pages = await output.copyPages(source,indices);
   pages.forEach(page=>output.addPage(page));
   setProgress(90,"Preparing selected pages…");
   return new Blob([await output.save({useObjectStreams:true})],{type:"application/pdf"});
 }
+
+async function numberPages(file) {
+  const { StandardFonts, degrees } = getPDFLib();
+  const pdf = await loadPageDocument(file);
+  const font = await pdf.embedFont(StandardFonts.Helvetica);
+  const top = document.getElementById("numberPosition").value === "top";
+  pdf.getPages().forEach((page, index) => {
+    const { x, y, width, height } = page.getCropBox();
+    const angle = (page.getRotation().angle % 360 + 360) % 360;
+    const rotated = angle === 90 || angle === 270;
+    const label = String(index + 1);
+    const size = Math.min(12, width / 6, height / 6);
+    const left = ((rotated ? height : width) - font.widthOfTextAtSize(label, size)) / 2;
+    const bottom = top ? (rotated ? width : height) - size * 2 : size * 1.25;
+    // Map the displayed baseline back to unrotated page coordinates.
+    const [dx, dy] = {
+      0:[left, bottom], 90:[width - bottom, left],
+      180:[width - left, height - bottom], 270:[bottom, height - left]
+    }[angle];
+    page.drawText(label, { x:x + dx, y:y + dy, font, size, rotate:degrees(angle) });
+  });
+  return new Blob([await pdf.save()], {type:"application/pdf"});
+}
+
+async function pdfToText(file) {
+  const pdf = await loadPdfJs(file);
+  const pages = [];
+  try {
+    if (pdf.numPages > 100) throw new Error("Choose a PDF with 100 pages or fewer.");
+    for (let i = 1; i <= pdf.numPages; i++) {
+      setProgress(90 * i / pdf.numPages, "Reading page " + i + " of " + pdf.numPages + "…");
+      const page = await pdf.getPage(i);
+      const {items} = await page.getTextContent();
+      pages.push(items.map(item => item.str + (item.hasEOL ? "\n" : "")).join("").trim());
+      page.cleanup();
+    }
+  } finally {
+    await pdf.loadingTask.destroy();
+  }
+  if (!pages.some(Boolean)) throw new Error("No selectable text found. Use OCR PDF first for scanned pages.");
+  return new Blob([pages.join("\n\n")], {type:"text/plain;charset=utf-8"});
+}
+
 async function rotatePDF(file) {
-  const { PDFDocument, degrees } = getPDFLib();
-  const pdf = await PDFDocument.load(await file.arrayBuffer());
+  const { degrees } = getPDFLib();
+  const pdf = await loadPageDocument(file);
   const angle = Number(document.getElementById("rotateAngle").value);
   pdf.getPages().forEach(page=>page.setRotation(degrees((page.getRotation().angle+angle)%360)));
   setProgress(90,"Saving rotated pages…");
@@ -1571,18 +1786,54 @@ async function pdfToJpg(file) {
   setProgress(95,"Packaging JPG images…");
   return await zip.generateAsync({type:"blob"});
 }
+// Read only the primary EXIF orientation. Ignore missing or malformed metadata.
+function jpegOrientation(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  for (let pos = 2; pos + 4 <= bytes.length && bytes[pos] === 0xff;) {
+    const marker = bytes[pos + 1];
+    if (marker === 0xda || marker === 0xd9) break; // Start of scan or end of image
+    const size = view.getUint16(pos + 2);
+    const end = pos + 2 + size;
+    if (size < 2 || end > bytes.length) break;
+    const tiff = pos + 10;
+    pos = end;
+    if (marker !== 0xe1 || size < 16 || view.getUint32(tiff - 6) !== 0x45786966 ||
+        view.getUint16(tiff - 2) !== 0) continue; // "Exif" followed by two zero bytes
+    const little = view.getUint16(tiff) === 0x4949;
+    if ((!little && view.getUint16(tiff) !== 0x4d4d) || view.getUint16(tiff + 2, little) !== 42) break;
+    const directory = tiff + view.getUint32(tiff + 4, little);
+    if (directory < tiff + 8 || directory + 2 > end) break;
+    const count = view.getUint16(directory, little);
+    for (let i = 0, entry = directory + 2; i < count && entry + 12 <= end; i++, entry += 12) {
+      if (view.getUint16(entry, little) !== 0x0112 || view.getUint16(entry + 2, little) !== 3 ||
+          view.getUint32(entry + 4, little) !== 1) continue;
+      const value = view.getUint16(entry + 8, little);
+      return value >= 1 && value <= 8 ? value : 1;
+    }
+  }
+  return 1;
+}
+
 async function jpgToPDF(files) {
-  const { PDFDocument } = getPDFLib();
+  const { PDFDocument, pushGraphicsState, concatTransformationMatrix, popGraphicsState } = getPDFLib();
   const output = await PDFDocument.create();
   for (let i=0;i<files.length;i++) {
     setProgress(5+i/files.length*85,"Adding image "+(i+1)+" of "+files.length+"…");
     const file=files[i], bytes=new Uint8Array(await file.arrayBuffer());
-    const ext=fileExtension(file.name);
-    let image;
-    if (ext==="png" || file.type==="image/png") image=await output.embedPng(bytes);
-    else image=await output.embedJpg(bytes);
-    const page=output.addPage([image.width,image.height]);
-    page.drawImage(image,{x:0,y:0,width:image.width,height:image.height});
+    const png = fileExtension(file.name) === "png" || file.type === "image/png";
+    const image = png ? await output.embedPng(bytes) : await output.embedJpg(bytes);
+    const orientation = png ? 1 : jpegOrientation(bytes);
+    const { width: w, height: h } = image;
+    const page = output.addPage(orientation >= 5 ? [h, w] : [w, h]);
+    // Transform the page in PDF coordinates to avoid re-encoding phone photos.
+    const matrix = {
+      2: [-1, 0, 0, 1, w, 0], 3: [-1, 0, 0, -1, w, h], 4: [1, 0, 0, -1, 0, h],
+      5: [0, -1, -1, 0, h, w], 6: [0, -1, 1, 0, 0, w],
+      7: [0, 1, 1, 0, 0, 0], 8: [0, 1, -1, 0, h, 0]
+    }[orientation];
+    if (matrix) page.pushOperators(pushGraphicsState(), concatTransformationMatrix(...matrix));
+    page.drawImage(image, { width: w, height: h });
+    if (matrix) page.pushOperators(popGraphicsState());
   }
   return new Blob([await output.save({useObjectStreams:true})],{type:"application/pdf"});
 }
@@ -1593,15 +1844,31 @@ let officeWorkerBlobUrl = null;
 const OFFICE_WASM_BASE = "https://matbeedotcom.github.io/libreoffice-document-converter/wasm/";
 const OFFICE_WORKER_BUNDLE = "https://unpkg.com/@matbee/libreoffice-converter@2.7.2/dist/browser.worker.global.js";
 
+// A stalled WASM worker cannot respond to the converter's normal destroy message.
+// End the worker directly so the dialog unlocks and Try again starts a fresh one.
+async function runOfficeTask(converter, task) {
+  let timer;
+  try {
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error("LibreOffice stopped responding. Please try again.")), 150000);
+    });
+    return await Promise.race([task, timeout]);
+  } catch (error) {
+    converter.worker?.terminate();
+    officeEngine = null;
+    officeEnginePromise = null;
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function getLibreOfficeEngine() {
   if (officeEngine) return officeEngine;
   if (officeEnginePromise) return officeEnginePromise;
 
   if (!window.crossOriginIsolated || !window.SharedArrayBuffer) {
-    throw new Error(
-      "Your browser tab is not cross-origin isolated, which LibreOffice needs to run safely in a worker. " +
-      "Refresh the website after the latest Cloudflare deployment. If this continues, the site's COOP/COEP headers are not active."
-    );
+    throw new Error("Open Workspace directly in a new tab in a current browser. Word conversion needs an isolated tab to run locally.");
   }
 
   officeEnginePromise = (async () => {
@@ -1651,17 +1918,15 @@ async function getLibreOfficeEngine() {
         onError: error => console.error("Workspace LibreOffice worker:", error)
       });
 
-      await candidate.initialize();
+      await runOfficeTask(candidate, candidate.initialize());
       officeEngine = candidate;
       setProgress(94, "LibreOffice is ready. Converting your Word document…");
       return officeEngine;
-    } catch (error) {
-      try { await candidate?.destroy(); } catch (_) {}
+    } finally {
       if (officeWorkerBlobUrl) {
         URL.revokeObjectURL(officeWorkerBlobUrl);
         officeWorkerBlobUrl = null;
       }
-      throw error;
     }
   })().catch(error => {
     officeEnginePromise = null;
@@ -1686,18 +1951,18 @@ async function wordToPDF(file) {
 
   setProgress(4, "Preparing your Word document…");
   const bytes = new Uint8Array(await file.arrayBuffer());
-  if (bytes.length < 4 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) {
-    throw new Error("This file is not a valid DOCX document. Please open it in Word and save it again as .docx.");
+  // Check the ZIP directory before downloading the large office runtime.
+  const invalidDocx = "Choose a valid, unprotected Word document saved as .docx.";
+  if (bytes.length < 4 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) throw new Error(invalidDocx);
+  const archive = await JSZip.loadAsync(bytes).catch(() => null);
+  if (!archive?.file("[Content_Types].xml") || !archive.file("word/document.xml")) {
+    throw new Error(invalidDocx);
   }
 
   const converter = await getLibreOfficeEngine();
   setProgress(95, "Converting with LibreOffice…");
 
-  const result = await converter.convert(
-    bytes,
-    { outputFormat: "pdf" },
-    file.name
-  );
+  const result = await runOfficeTask(converter, converter.convert(bytes, { outputFormat: "pdf" }, file.name));
 
   if (!result?.data || result.data.length < 1000) {
     throw new Error("LibreOffice returned an empty PDF. Please try opening and saving the Word file again.");
@@ -1722,7 +1987,7 @@ async function wordToPDF(file) {
 
 async function ocrPDF(file) {
   if (!window.Tesseract) throw new Error("The OCR library could not load. Refresh the page and try again.");
-  const { PDFDocument, StandardFonts } = getPDFLib();
+  const { PDFDocument, StandardFonts, degrees } = getPDFLib();
   const originalBytes=await file.arrayBuffer();
   const output=await PDFDocument.load(originalBytes);
   const pdf=await loadPdfJs(file);
@@ -1735,30 +2000,25 @@ async function ocrPDF(file) {
     for(let i=1;i<=pdf.numPages;i++){
       setProgress(5+(i-1)/pdf.numPages*86,"Scanning page "+i+" of "+pdf.numPages+" with OCR…");
       const sourcePage=await pdf.getPage(i);
-      const {canvas}=await renderPdfPage(sourcePage,1.6);
+      const {canvas,viewport}=await renderPdfPage(sourcePage,1.6);
       const recognized=await worker.recognize(canvas);
-      const imageData=canvas.toDataURL("image/jpeg",0.86).split(",")[1];
-      const imageBytes=Uint8Array.from(atob(imageData),c=>c.charCodeAt(0));
-      const image=await output.embedJpg(imageBytes);
       const target=output.getPage(i-1);
-      const size=target.getSize();
-      target.drawImage(image,{x:0,y:0,width:size.width,height:size.height});
-      // Place each recognized line as one searchable run. Independent word
-      // boxes gave different baselines and caused PDF readers to scramble phrases.
-      const sx=size.width/canvas.width, sy=size.height/canvas.height;
+      // Keep the original scan. Map each invisible line back through the
+      // viewport so the text follows the page's rotation and crop box.
+      const pixelsPerUnit=Math.hypot(viewport.transform[0],viewport.transform[1]);
+      const rotate=degrees(viewport.rotation);
       const lines=recognized.data.lines || [];
       for (const line of lines) {
         const text=String(line.text || "").replace(/\s+/g," ").trim();
         const box=line.bbox;
         if (!text || !box) continue;
-        const x=Math.max(0,box.x0*sx);
-        const y=Math.max(0,size.height-box.y1*sy);
+        const [x,y]=viewport.convertToPdfPoint(box.x0,box.y1);
         try {
-          const width=Math.min(size.width-x,(box.x1-box.x0)*sx);
-          const height=(box.y1-box.y0)*sy;
+          const width=(box.x1-box.x0)/pixelsPerUnit;
+          const height=(box.y1-box.y0)/pixelsPerUnit;
           if (!(width>0 && height>0)) continue;
           const fontSize=Math.min(height,width/font.widthOfTextAtSize(text,1));
-          target.drawText(text,{x,y,size:fontSize,font,opacity:0});
+          target.drawText(text,{x,y,size:fontSize,font,rotate,opacity:0});
           placedLines++;
         } catch (_) { /* unsupported glyphs in the English text layer */ }
       }
@@ -1777,6 +2037,9 @@ async function runActiveTool() {
   switch(activeTool){
     case "PDF to Word": return {blob:await pdfToWordEditable(file),name:safeBaseName(file.name)+"-editable.docx"};
     case "Merge PDF": return {blob:await mergePDF(chosenFiles),name:"merged-document.pdf"};
+    case "Delete pages": return {blob:await splitPDF(file,true),name:safeBaseName(file.name)+"-remaining.pdf"};
+    case "Page numbers": return {blob:await numberPages(file),name:safeBaseName(file.name)+"-numbered.pdf"};
+    case "PDF to Text": return {blob:await pdfToText(file),name:safeBaseName(file.name)+".txt"};
     case "Split PDF": return {blob:await splitPDF(file),name:safeBaseName(file.name)+"-selected-pages.pdf"};
     case "Compress PDF": return {blob:await compressPDF(file),name:safeBaseName(file.name)+"-compressed.pdf"};
     case "Word to PDF": return {blob:await wordToPDF(file),name:safeBaseName(file.name)+".pdf"};
@@ -1790,17 +2053,20 @@ async function runActiveTool() {
 
 cards.forEach(card=>card.addEventListener("click",()=>{
   const tool=card.querySelector(".tool-copy strong").textContent;
-  if(TOOL_CONFIG[tool]) openTool(tool);
-  else showToast(tool+" is coming soon — we're building the tools one by one.");
+  openTool(tool,card);
 }));
-document.getElementById("closeConverter").addEventListener("click",closeTool);
-overlay.addEventListener("click",event=>{if(event.target===overlay)closeTool();});
-document.addEventListener("keydown",event=>{if(event.key==="Escape"&&overlay.classList.contains("open"))closeTool();});
-chooseFileButton.addEventListener("click",event=>{event.stopPropagation();pdfInput.click();});
-uploadZone.addEventListener("click",()=>pdfInput.click());
-uploadZone.addEventListener("keydown",event=>{if(event.key==="Enter"||event.key===" "){event.preventDefault();pdfInput.click();}});
+closeButton.addEventListener("click",closeTool);
+overlay.addEventListener("click", event => { if(event.target === overlay) closeTool(); });
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape" && overlay.classList.contains("open")) closeTool();
+});
+uploadZone.addEventListener("click", event => { if (event.target !== pdfInput) pdfInput.click(); });
 pdfInput.addEventListener("change",()=>{const files=[...pdfInput.files];pdfInput.value="";showFiles(files);});
-document.getElementById("removeFile").addEventListener("click",resetTool);
+document.getElementById("removeFile").onclick = () => {
+  resetTool();
+  renderToolOptions();
+  chooseFileButton.focus();
+};
 ["dragenter","dragover"].forEach(type=>uploadZone.addEventListener(type,event=>{event.preventDefault();uploadZone.classList.add("dragover");}));
 ["dragleave","drop"].forEach(type=>uploadZone.addEventListener(type,event=>{event.preventDefault();uploadZone.classList.remove("dragover");}));
 uploadZone.addEventListener("drop",event=>showFiles(event.dataTransfer.files));
@@ -1809,12 +2075,20 @@ function currentProcessingOption() {
   return toolOptions.querySelector("input, select")?.value ?? null;
 }
 
-toolOptions.addEventListener("change", () => {
-  if (chosenFiles.length) startProcessing();
+toolOptions.addEventListener("input", event => {
+  if (!chosenFiles.length) return;
+  if (event.target.id !== "splitRange") return startProcessing();
+  clearTimeout(rangeTimer);
+  syncPageChoices();
+  convertButton.hidden = true;
+  converterError.hidden = true;
+  conversionStatus.hidden = true;
+  rangeTimer = setTimeout(startProcessing, 240);
 });
 
 async function startProcessing() {
   if (!chosenFiles.length || converting) return;
+  clearTimeout(rangeTimer);
   const optionAtStart = currentProcessingOption();
   converting = true;
   conversionComplete = false;
@@ -1826,11 +2100,18 @@ async function startProcessing() {
   convertButton.disabled = true;
   setProgress(4, "Processing your file on this device…");
   dialog.classList.add("busy");
+  closeButton.disabled = true;
+  fileOrder.inert = true;
   document.getElementById("removeFile").disabled = true;
   pdfInput.disabled = true;
 
   try {
+    await Promise.all((toolLibraries[activeTool] || ["PDFLib"]).map(loadLibrary));
     const result = await runActiveTool();
+    if (result.blob === null && document.getElementById("splitRange")) {
+      conversionStatus.hidden = true;
+      return;
+    }
     if (!(result.blob instanceof Blob) || result.blob.size === 0 || !result.name) {
       throw new Error("The conversion did not produce a valid file. Please try again.");
     }
@@ -1840,7 +2121,7 @@ async function startProcessing() {
     readyFilename = result.name;
     readyOption = optionAtStart;
     conversionComplete = true;
-    setProgress(100, "Processing complete. Your file is ready to download.");
+    setProgress(100, "Ready to download · " + formatBytes(result.blob.size));
     convertButton.textContent = "Download";
     convertButton.disabled = false;
     convertButton.hidden = false;
@@ -1849,7 +2130,14 @@ async function startProcessing() {
     readyBlob = null;
     readyFilename = "";
     conversionComplete = false;
-    converterError.textContent = error.message || "Something went wrong. Please try again.";
+    const message = error.message || "Something went wrong. Please try again.";
+    if (/encrypted|password/i.test(message)) {
+      converterError.textContent = "Choose a PDF without password protection.";
+    } else if (/Failed to parse PDF|Invalid PDF|No PDF header|missing PDF/i.test(message)) {
+      converterError.textContent = "This file could not be read as a PDF. Check the file and select it again.";
+    } else {
+      converterError.textContent = message;
+    }
     converterError.hidden = false;
     conversionStatus.hidden = true;
     convertButton.textContent = "Try again";
@@ -1857,6 +2145,8 @@ async function startProcessing() {
     convertButton.hidden = false;
   } finally {
     converting = false;
+    closeButton.disabled = false;
+    fileOrder.inert = false;
     document.getElementById("removeFile").disabled = false;
     pdfInput.disabled = false;
     dialog.classList.remove("busy");
@@ -1881,6 +2171,6 @@ convertButton.addEventListener("click", async () => {
 document.addEventListener("keydown", event => {
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
     event.preventDefault();
-    search.focus();
+    if (!help.open && !overlay.classList.contains("open")) search.focus();
   }
 });

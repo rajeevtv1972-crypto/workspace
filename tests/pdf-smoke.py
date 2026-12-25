@@ -100,6 +100,7 @@ def test():
                 if source == one_line:
                     assert b"ONE EDITABLE LINE" in doc, doc[:3000]
                 else:
+                    assert b'w:w="9000" w:h="8000" w:orient="landscape"' in doc, "Landscape dimensions changed"
                     assert b"Grand Total" in doc and b"125.00" in doc and b"<w:tbl>" in doc, doc[:3000]
                     assert b"<w:tab/>" in doc and b">\t</w:t>" not in doc
             elif name == "PDF to JPG":
@@ -113,6 +114,9 @@ def test():
                 else:
                     text = check_output(["pdftotext", "-", "-"], input=body)
                     assert b"WORKSPACE SAMPLE" in text and b"LOCAL PDF CHECK" in text, text
+                    render = ["pdftoppm", "-singlefile", "-r", "72", "-"]
+                    original = check_output(render, input=source.read_bytes())
+                    assert original.startswith(b"P6") and original == check_output(render, input=body), "OCR altered the scan"
             print("PASS", name, len(body), flush=True)
             page.locator("#closeConverter").click()
         for source in (blank, ocr):

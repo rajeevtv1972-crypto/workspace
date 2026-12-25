@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 424 236" fill="none" stroke="#151411" stroke-width="4" stroke-linejoin="round" stroke-linecap="round">
+  <defs>
+    <pattern id="dots" width="6" height="6" patternUnits="userSpaceOnUse">
+      <circle cx="3" cy="3" r="1.15" fill="#151411" stroke="none"/>
+    </pattern>
+    <path id="star" d="M0-25Q2-3 21 0 2 3 0 25-2 3-21 0-2-3 0-25Z"/>
+  </defs>
+  <ellipse cx="219" cy="208" rx="127" ry="14" fill="url(#dots)" stroke="none"/>
+  <use href="#star" transform="translate(55 87) rotate(-10) scale(.93)" fill="white"/>
+  <use href="#star" transform="translate(383 158) rotate(8) scale(.78)" fill="#151411"/>
+  <use href="#star" transform="translate(277 26) scale(.46)" fill="#151411"/>
+  <path d="m90 36 17 11m1-27 11 16M31 157l37-9m-16 22 22-8" />
+  <g transform="rotate(-19 183 117)">
+    <rect x="106" y="42" width="134" height="159" rx="7" fill="#151411"/>
+    <rect x="101" y="37" width="134" height="159" rx="7" fill="#ff8ebc"/>
+    <path d="M114 53h88m-88 11h88m-88 11h88m-88 11h78" stroke-width="3"/>
+  </g>
+  <g transform="rotate(-6 195 112)">
+    <rect x="132" y="25" width="138" height="171" rx="7" fill="#151411"/>
+    <rect x="126" y="21" width="138" height="171" rx="7" fill="#82acff"/>
+    <path d="M135 33h99v148h-99z" stroke="none" fill="url(#dots)"/>
+  </g>
+  <path d="M263 148q61 24 70-36" stroke-width="12"/>
+  <g transform="rotate(10 221 121)">
+    <path d="M159 36h104l34 34v133q0 6-6 6H159q-6 0-6-6V42q0-6 6-6" fill="#151411"/>
+    <path d="M152 30h104l34 34v133q0 6-6 6H152q-6 0-6-6V36q0-6 6-6Z" fill="#fffefa"/>
+    <path d="M255 31v28q0 6 6 6h28" fill="#ece9dd"/>
+    <g fill="#151411" stroke="none">
+      <ellipse cx="199" cy="97" rx="7.5" ry="15"/>
+      <ellipse cx="236" cy="97" rx="7.5" ry="15"/>
+    </g>
+    <path d="M181 121q37 62 74 0M175 125l10-8m65 0 10 8" stroke-width="5"/>
+    <path d="M166 171h101m-101 12h70" stroke-width="4"/>
+  </g>
+  <!-- Raised glove -->
+  <g transform="rotate(12 343 85)">
+    <path d="M318 109q-17-11-10-28l11-11-10-36c-4-17 14-20 19-5l11 30 12-38c5-16 25-11 20 6l-12 41q20 2 14 17-1 21-19 27l-3 11-36-4z" fill="white"/>
+    <path d="M358 68q-17-6-17 8 1 9 17 12m-17-12q-10-10-22-6m-7 13c29-24 48 4 20 7 0 0-6 1-7 5m8-5q12 0 12 12" stroke-width="3.6"/>
+    <rect x="311" y="109" width="48" height="15" rx="7" fill="white"/>
+  </g>
+  <path d="m391 47 14-12m-11 25 19-4"/>
+</svg>
