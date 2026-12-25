@@ -1846,11 +1846,11 @@ const OFFICE_WORKER_BUNDLE = "https://unpkg.com/@matbee/libreoffice-converter@2.
 
 // A stalled WASM worker cannot respond to the converter's normal destroy message.
 // End the worker directly so the dialog unlocks and Try again starts a fresh one.
-async function runOfficeTask(converter, task) {
+async function runOfficeTask(converter, task, timeoutMs = 150000) {
   let timer;
   try {
     const timeout = new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error("LibreOffice stopped responding. Please try again.")), 150000);
+      timer = setTimeout(() => reject(new DOMException("LibreOffice stopped responding. Please try again.", "TimeoutError")), timeoutMs);
     });
     return await Promise.race([task, timeout]);
   } catch (error) {
@@ -1959,10 +1959,21 @@ async function wordToPDF(file) {
     throw new Error(invalidDocx);
   }
 
-  const converter = await getLibreOfficeEngine();
+  // A cold worker can stall while saving an image. Retry once with a fresh
+  // worker and fresh bytes (the converter can transfer the first buffer).
+  let converter = await getLibreOfficeEngine();
+  const convert = (engine, data, timeout) => runOfficeTask(engine,
+    engine.convert(data, { outputFormat: "pdf" }, file.name), timeout);
   setProgress(95, "Converting with LibreOffice…");
-
-  const result = await runOfficeTask(converter, converter.convert(bytes, { outputFormat: "pdf" }, file.name));
+  let result;
+  try {
+    result = await convert(converter, bytes, file.size < 1024 * 1024 ? 20000 : 90000);
+  } catch (error) {
+    if (error.name !== "TimeoutError") throw error;
+    setProgress(5, "Restarting the local Word converter…");
+    converter = await getLibreOfficeEngine();
+    result = await convert(converter, new Uint8Array(await file.arrayBuffer()));
+  }
 
   if (!result?.data || result.data.length < 1000) {
     throw new Error("LibreOffice returned an empty PDF. Please try opening and saving the Word file again.");
