@@ -290,3 +290,7 @@ html {scroll-padding-top:125px}
 @media(prefers-reduced-motion:reduce) {
   .converter-dialog:not(.busy) .convert-button:not([hidden]) {animation:none}
 }
+
+/* A stalled local Office worker can be cancelled without leaving the tool. */
+.cancel-office-button {display:block;width:100%;min-height:44px;margin-top:12px;padding:10px 14px;border:var(--rule);border-radius:7px;background:white;box-shadow:3px 3px var(--ink);font-size:14px}
+.cancel-office-button:enabled:hover {background:var(--paper)}

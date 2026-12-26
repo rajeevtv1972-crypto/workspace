@@ -72,6 +72,8 @@ const toolTitle = document.getElementById("converterTitle");
 const converterToolIcon = document.getElementById("converterToolIcon");
 const fileOrder = document.getElementById("fileOrder");
 const closeButton = document.getElementById("closeConverter");
+const cancelOfficeButton = document.getElementById("cancelOfficeButton");
+let activeOfficeAttempt = null;
 let openerCard;
 let rangeTimer;
 let pageCount = 0;
@@ -130,18 +132,21 @@ const toolLibraries = {
   "OCR PDF": ["Tesseract", "PDFLib"]
 };
 const loading = new Map();
-function loadLibrary(name) {
+function loadLibrary(name, deadlineMs = 0) {
   if (window[name]) return;
   if (!loading.has(name)) {
     const script = document.createElement("script");
     script.crossOrigin = "anonymous";
     script.src = "https://cdn.jsdelivr.net/npm/" + libraries[name];
+    let timer;
     const request = new Promise((resolve, reject) => {
+      if (deadlineMs) timer = setTimeout(() => reject(new Error("The local conversion library did not load in time. Please try again.")), deadlineMs);
       script.onerror = () => reject(new Error("Could not load the conversion tool. Check your connection and try again."));
       script.onload = () => window[name] ? resolve() : script.onerror();
       document.head.append(script);
     });
     loading.set(name, request.finally(() => {
+      clearTimeout(timer);
       script.remove();
       loading.delete(name);
     }));
@@ -215,6 +220,8 @@ function resetTool() {
   selectedFile.hidden = true;
   converterError.hidden = true;
   conversionStatus.hidden = true;
+  cancelOfficeButton.hidden = true;
+  cancelOfficeButton.disabled = false;
   progressBar.classList.remove("indeterminate");
   progressBar.style.width = "12%";
   convertButton.disabled = true;
@@ -1860,26 +1867,48 @@ let officeWorkerBlobUrl = null;
 const OFFICE_WASM_BASE = "https://matbeedotcom.github.io/libreoffice-document-converter/wasm/";
 const OFFICE_WORKER_BUNDLE = "https://unpkg.com/@matbee/libreoffice-converter@2.7.2/dist/browser.worker.global.js";
 
-// A stalled WASM worker cannot respond to the converter's normal destroy message.
-// End the worker directly so the dialog unlocks and Try again starts a fresh one.
-async function runOfficeTask(converter, task, timeoutMs = 150000) {
-  let timer;
-  try {
-    const timeout = new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new DOMException("LibreOffice stopped responding. Please try again.", "TimeoutError")), timeoutMs);
-    });
-    return await Promise.race([task, timeout]);
-  } catch (error) {
-    converter.worker?.terminate();
-    officeEngine = null;
-    officeEnginePromise = null;
-    throw error;
-  } finally {
+// Keep download, initialization and document work bounded, and let the user
+// cancel even if a WASM call is stuck synchronously inside the worker.
+function checkOfficeCancellation(signal) {
+  if (signal?.aborted) throw signal.reason || new DOMException("Conversion cancelled.", "AbortError");
+}
+
+async function officeDeadline(task, timeoutMs, signal, message) {
+  let timer, onAbort;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new DOMException(message, "TimeoutError")), timeoutMs);
+    onAbort = () => reject(signal.reason || new DOMException("Conversion cancelled.", "AbortError"));
+    if (signal?.aborted) onAbort();
+    else signal?.addEventListener("abort", onAbort, {once:true});
+  });
+  try { return await Promise.race([task, deadline]); }
+  finally {
     clearTimeout(timer);
+    signal?.removeEventListener("abort", onAbort);
   }
 }
 
-async function getLibreOfficeEngine() {
+function disposeOfficeEngine(converter) {
+  // destroy() asks the worker to reply; a suspended native call cannot do so.
+  // Terminate directly and release the application's references.
+  converter?.worker?.terminate();
+  officeEngine = null;
+  officeEnginePromise = null;
+}
+
+let officeStage = "";
+async function runOfficeTask(converter, task, timeoutMs, signal) {
+  try {
+    return await officeDeadline(task, timeoutMs, signal,
+      "LibreOffice stopped responding. Please try again.");
+  } catch (error) {
+    disposeOfficeEngine(converter);
+    throw error;
+  }
+}
+
+async function getLibreOfficeEngine(signal) {
+  checkOfficeCancellation(signal);
   if (officeEngine) return officeEngine;
   if (officeEnginePromise) return officeEnginePromise;
 
@@ -1889,19 +1918,18 @@ async function getLibreOfficeEngine() {
 
   officeEnginePromise = (async () => {
     let candidate = null;
+    const bundleFetch = new AbortController();
     try {
       setProgress(8, "Loading the private LibreOffice conversion engine…");
 
-      const [library, workerResponse] = await Promise.all([
+      const [library, workerCode] = await officeDeadline(Promise.all([
         import("https://esm.sh/@matbee/libreoffice-converter@2.7.2/browser?bundle"),
-        fetch(OFFICE_WORKER_BUNDLE, { mode: "cors", cache: "force-cache" })
-      ]);
-
-      if (!workerResponse.ok) {
-        throw new Error("Could not download the LibreOffice worker (" + workerResponse.status + ").");
-      }
-
-      const workerCode = await workerResponse.text();
+        fetch(OFFICE_WORKER_BUNDLE, { mode: "cors", cache: "force-cache", signal: bundleFetch.signal }).then(async response => {
+          if (!response.ok) throw new Error("Could not download the LibreOffice worker (" + response.status + ").");
+          return await response.text();
+        })
+      ]), 60000, signal, "The LibreOffice worker download did not finish in time. Please try again.");
+      checkOfficeCancellation(signal);
       if (!workerCode || workerCode.length < 10000) {
         throw new Error("The LibreOffice worker download was incomplete.");
       }
@@ -1924,6 +1952,8 @@ async function getLibreOfficeEngine() {
         browserWorkerJs: officeWorkerBlobUrl,
         verbose: false,
         onProgress: info => {
+          if (!activeOfficeAttempt || activeOfficeAttempt.signal.aborted) return;
+          officeStage = info?.message || "";
           const percent = Math.max(0, Math.min(100, Number(info?.percent) || 0));
           if (officeEngine) {
             setProgress(94 + percent * 0.05, info?.message || "Converting with LibreOffice…");
@@ -1934,11 +1964,12 @@ async function getLibreOfficeEngine() {
         onError: error => console.error("Workspace LibreOffice worker:", error)
       });
 
-      await runOfficeTask(candidate, candidate.initialize());
+      await runOfficeTask(candidate, candidate.initialize(), 150000, signal);
       officeEngine = candidate;
       setProgress(94, "LibreOffice is ready. Converting your Word document…");
       return officeEngine;
     } finally {
+      bundleFetch.abort();
       if (officeWorkerBlobUrl) {
         URL.revokeObjectURL(officeWorkerBlobUrl);
         officeWorkerBlobUrl = null;
@@ -1946,6 +1977,7 @@ async function getLibreOfficeEngine() {
     }
   })().catch(error => {
     officeEnginePromise = null;
+    if (error?.name === "AbortError") throw error;
     throw new Error(
       "The local Word conversion engine could not start. " +
       (error?.message || "Please refresh the page and try again.")
@@ -1955,7 +1987,8 @@ async function getLibreOfficeEngine() {
   return officeEnginePromise;
 }
 
-async function wordToPDF(file) {
+async function wordToPDF(file, signal) {
+  checkOfficeCancellation(signal);
   if (file.size > 25 * 1024 * 1024) {
     throw new Error("Word-to-PDF currently supports DOCX files up to 25 MB.");
   }
@@ -1971,24 +2004,37 @@ async function wordToPDF(file) {
   const invalidDocx = "Choose a valid, unprotected Word document saved as .docx.";
   if (bytes.length < 4 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) throw new Error(invalidDocx);
   const archive = await JSZip.loadAsync(bytes).catch(() => null);
+  checkOfficeCancellation(signal);
   if (!archive?.file("[Content_Types].xml") || !archive.file("word/document.xml")) {
     throw new Error(invalidDocx);
   }
 
   // A cold worker can stall while saving an image. Retry once with a fresh
   // worker and fresh bytes (the converter can transfer the first buffer).
-  let converter = await getLibreOfficeEngine();
-  const convert = (engine, data, timeout) => runOfficeTask(engine,
-    engine.convert(data, { outputFormat: "pdf" }, file.name), timeout);
+  let converter = await getLibreOfficeEngine(signal);
+  const convert = (engine, data, timeout) => {
+    officeStage = "";
+    return runOfficeTask(engine,
+      engine.convert(data, { outputFormat: "pdf" }, file.name), timeout, signal);
+  };
   setProgress(95, "Converting with LibreOffice…");
   let result;
   try {
-    result = await convert(converter, bytes, file.size < 1024 * 1024 ? 20000 : 90000);
+    result = await convert(converter, bytes, file.size < 1024 * 1024 ? 45000 : 90000);
   } catch (error) {
     if (error.name !== "TimeoutError") throw error;
+    // Retain the existing retry only for the known export/save-stage stall.
+    // A native document-load stall is not an export race: immediately starting
+    // another ~240 MB engine can consume memory without solving the problem.
+    if (!/^(?:Saving|Exporting|Reading output)/i.test(officeStage)) {
+      const action = /^(?:Loading document|Writing input)/i.test(officeStage) ? "loading" : "converting";
+      throw new Error("The local Word engine did not finish " + action + " this document. Try again, or open and save a fresh DOCX copy first. Your original has not been uploaded.");
+    }
+    checkOfficeCancellation(signal);
     setProgress(5, "Restarting the local Word converter…");
-    converter = await getLibreOfficeEngine();
-    result = await convert(converter, new Uint8Array(await file.arrayBuffer()));
+    await officeDeadline(new Promise(resolve => setTimeout(resolve, 1000)), 1500, signal, "Could not restart the local Word engine.");
+    converter = await getLibreOfficeEngine(signal);
+    result = await convert(converter, new Uint8Array(await file.arrayBuffer()), 90000);
   }
 
   if (!result?.data || result.data.length < 1000) {
@@ -2059,7 +2105,7 @@ async function ocrPDF(file) {
   return new Blob([await output.save({useObjectStreams:true})],{type:"application/pdf"});
 }
 
-async function runActiveTool() {
+async function runActiveTool(signal) {
   const file=chosenFiles[0];
   switch(activeTool){
     case "PDF to Word": return {blob:await pdfToWordEditable(file),name:safeBaseName(file.name)+"-editable.docx"};
@@ -2069,7 +2115,7 @@ async function runActiveTool() {
     case "PDF to Text": return {blob:await pdfToText(file),name:safeBaseName(file.name)+".txt"};
     case "Split PDF": return {blob:await splitPDF(file),name:safeBaseName(file.name)+"-selected-pages.pdf"};
     case "Compress PDF": return {blob:await compressPDF(file),name:safeBaseName(file.name)+"-compressed.pdf"};
-    case "Word to PDF": return {blob:await wordToPDF(file),name:safeBaseName(file.name)+".pdf"};
+    case "Word to PDF": return {blob:await wordToPDF(file, signal),name:safeBaseName(file.name)+".pdf"};
     case "PDF to JPG": return {blob:await pdfToJpg(file),name:safeBaseName(file.name)+"-images.zip"};
     case "JPG to PDF": return {blob:await jpgToPDF(chosenFiles),name:"images.pdf"};
     case "Rotate PDF": return {blob:await rotatePDF(file),name:safeBaseName(file.name)+"-rotated.pdf"};
@@ -2130,8 +2176,19 @@ toolOptions.addEventListener("input", event => {
   rangeTimer = setTimeout(startProcessing, 240);
 });
 
+cancelOfficeButton.addEventListener("click", () => {
+  if (!activeOfficeAttempt || activeOfficeAttempt.signal.aborted) return;
+  cancelOfficeButton.disabled = true;
+  activeOfficeAttempt.abort(new DOMException("Conversion cancelled. Select Try again to retry, or remove the file. Your original has not been changed.", "AbortError"));
+});
+
 async function startProcessing() {
   if (!chosenFiles.length || converting) return;
+  const officeAttempt = activeTool === "Word to PDF" ? new AbortController() : null;
+  activeOfficeAttempt = officeAttempt;
+  const officeSignal = officeAttempt?.signal;
+  cancelOfficeButton.hidden = !officeAttempt;
+  cancelOfficeButton.disabled = false;
   clearTimeout(rangeTimer);
   const optionAtStart = currentProcessingOption();
   converting = true;
@@ -2152,8 +2209,11 @@ async function startProcessing() {
   if (!dialog.contains(document.activeElement) || uploadZone.contains(document.activeElement) || document.activeElement.disabled) conversionStatus.focus({preventScroll:true});
 
   try {
-    await Promise.all((toolLibraries[activeTool] || ["PDFLib"]).map(loadLibrary));
-    const result = await runActiveTool();
+    const loadingLibraries = Promise.all((toolLibraries[activeTool] || ["PDFLib"]).map(name => loadLibrary(name, officeAttempt ? 60000 : 0)));
+    if (officeAttempt) await officeDeadline(loadingLibraries, 60000, officeSignal, "The local conversion library did not load in time. Please try again.");
+    else await loadingLibraries;
+    checkOfficeCancellation(officeSignal);
+    const result = await runActiveTool(officeSignal);
     if (result.blob === null && document.getElementById("splitRange")) {
       conversionStatus.hidden = true;
       return;
@@ -2190,7 +2250,11 @@ async function startProcessing() {
     convertButton.disabled = false;
     convertButton.hidden = false;
   } finally {
+    const returnFocus = officeSignal?.aborted || document.activeElement === conversionStatus || document.activeElement === cancelOfficeButton;
     converting = false;
+    activeOfficeAttempt = null;
+    cancelOfficeButton.hidden = true;
+    cancelOfficeButton.disabled = false;
     closeButton.disabled = false;
     fileOrder.inert = false;
     document.getElementById("removeFile").disabled = false;
@@ -2198,7 +2262,7 @@ async function startProcessing() {
     dialog.classList.remove("busy");
     updateWorkflow();
     if (optionAtStart !== currentProcessingOption()) startProcessing();
-    else if (document.activeElement === conversionStatus && !convertButton.hidden && !convertButton.disabled) convertButton.focus({preventScroll:true});
+    else if (returnFocus && !convertButton.hidden && !convertButton.disabled) convertButton.focus({preventScroll:true});
   }
 }
 
