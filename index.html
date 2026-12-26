@@ -11,9 +11,10 @@
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800;900;1000&display=swap" rel="stylesheet" crossorigin="anonymous">
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <link rel="manifest" href="site.webmanifest">
-  <link rel="stylesheet" href="styles.css?v=toolbox-1">
+  <link rel="stylesheet" href="styles.css?v=toolbox-3">
 </head>
 <body>
+<a class="skip-link" href="#tools">Skip to PDF tools</a>
 <svg class="icon-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
   <symbol id="i-pdf-word" viewBox="0 0 32 32"><path d="M6 29V3h13l7 7v19zM19 3v8h7M10 16l3 8 3-7 3 7 3-8"/></symbol>
   <symbol id="i-merge" viewBox="0 0 32 32"><path d="M6 28v-7c0-5 10-5 10-12V4m10 24v-7c0-5-10-5-10-12m-6 1 6-6 6 6"/></symbol>
@@ -40,9 +41,11 @@
 <main>
   <section class="hero">
     <div class="wrap hero-inner">
-      <div>
+      <div class="hero-copy">
+        <p class="hero-kicker"><span>✳</span> YOUR DOCUMENT WORKBENCH</p>
         <h1>PDF toolbox.</h1>
         <p>Convert, organize, and optimize PDFs in your browser.</p>
+        <div class="hero-chips"><span>12 tools</span><span>No account</span><span>On-device processing</span></div>
       </div>
       <img src="papers.svg" width="424" height="236" alt="">
     </div>
@@ -58,65 +61,78 @@
       </div>
       <label class="search-box"><svg aria-hidden="true"><use href="#i-search"></use></svg><input id="toolSearch" type="search" placeholder="Search tools..." aria-label="Search PDF tools"><kbd>Ctrl K</kbd></label>
     </div>
+    <div class="tool-list-heading"><h2>Choose your tool</h2><span id="toolCount" role="status" aria-live="polite">12 tools</span></div>
     <div class="tools-grid" id="toolsGrid">
       <button class="tool-card" data-category="convert" data-name="editable convert docx" aria-haspopup="dialog">
         <span class="tool-icon icon-blue"><svg aria-hidden="true"><use href="#i-pdf-word"></use></svg></span>
         <span class="tool-copy"><strong>PDF to Word</strong><small>Create an editable DOCX file.</small></span>
+        <span class="tool-tag">Convert</span>
         <svg class="card-arrow" aria-hidden="true"><use href="#i-arrow"></use></svg>
       </button>
       <button class="tool-card" data-category="organize" data-name="combine join reorder" aria-haspopup="dialog">
         <span class="tool-icon icon-violet"><svg aria-hidden="true"><use href="#i-merge"></use></svg></span>
         <span class="tool-copy"><strong>Merge PDF</strong><small>Combine files in any order.</small></span>
+        <span class="tool-tag">Organize</span>
         <svg class="card-arrow" aria-hidden="true"><use href="#i-arrow"></use></svg>
       </button>
       <button class="tool-card" data-category="organize" data-name="separate extract pages" aria-haspopup="dialog">
         <span class="tool-icon icon-orange"><svg aria-hidden="true"><use href="#i-split"></use></svg></span>
         <span class="tool-copy"><strong>Split PDF</strong><small>Extract pages into a new PDF.</small></span>
+        <span class="tool-tag">Organize</span>
         <svg class="card-arrow" aria-hidden="true"><use href="#i-arrow"></use></svg>
       </button>
       <button class="tool-card" data-category="optimize" data-name="reduce shrink size" aria-haspopup="dialog">
         <span class="tool-icon icon-green"><svg aria-hidden="true"><use href="#i-compress"></use></svg></span>
         <span class="tool-copy"><strong>Compress PDF</strong><small>Reduce the file size of a PDF.</small></span>
+        <span class="tool-tag">Optimize</span>
         <svg class="card-arrow" aria-hidden="true"><use href="#i-arrow"></use></svg>
       </button>
       <button class="tool-card" data-category="convert" data-name="docx" aria-haspopup="dialog">
         <span class="tool-icon icon-pink"><svg aria-hidden="true"><use href="#i-word-pdf"></use></svg></span>
         <span class="tool-copy"><strong>Word to PDF</strong><small>Convert a DOCX file to PDF.</small></span>
+        <span class="tool-tag">Convert</span>
         <svg class="card-arrow" aria-hidden="true"><use href="#i-arrow"></use></svg>
       </button>
       <button class="tool-card" data-category="convert" data-name="jpeg photos images zip" aria-haspopup="dialog">
         <span class="tool-icon icon-yellow"><svg aria-hidden="true"><use href="#i-pdf-image"></use></svg></span>
         <span class="tool-copy"><strong>PDF to JPG</strong><small>Save each page as a JPG image.</small></span>
+        <span class="tool-tag">Convert</span>
         <svg class="card-arrow" aria-hidden="true"><use href="#i-arrow"></use></svg>
       </button>
       <button class="tool-card" data-category="convert" data-name="images jpeg png photos" aria-haspopup="dialog">
         <span class="tool-icon icon-teal"><svg aria-hidden="true"><use href="#i-image-pdf"></use></svg></span>
         <span class="tool-copy"><strong>JPG to PDF</strong><small>Combine JPG or PNG images.</small></span>
+        <span class="tool-tag">Convert</span>
         <svg class="card-arrow" aria-hidden="true"><use href="#i-arrow"></use></svg>
       </button>
       <button class="tool-card" data-category="organize" data-name="orientation turn pages" aria-haspopup="dialog">
         <span class="tool-icon icon-blue"><svg aria-hidden="true"><use href="#i-rotate"></use></svg></span>
         <span class="tool-copy"><strong>Rotate PDF</strong><small>Turn every page in your PDF.</small></span>
+        <span class="tool-tag">Organize</span>
         <svg class="card-arrow" aria-hidden="true"><use href="#i-arrow"></use></svg>
       </button>
       <button class="tool-card" data-category="optimize" data-name="scan english recognize" aria-haspopup="dialog">
         <span class="tool-icon icon-yellow"><svg aria-hidden="true"><use href="#i-ocr"></use></svg></span>
         <span class="tool-copy"><strong>OCR PDF</strong><small>Make scanned text searchable.</small></span>
+        <span class="tool-tag">Optimize</span>
         <svg class="card-arrow" aria-hidden="true"><use href="#i-arrow"></use></svg>
       </button>
       <button class="tool-card" data-category="organize" data-name="remove pdf" aria-haspopup="dialog">
         <span class="tool-icon icon-pink"><svg aria-hidden="true"><use href="#i-delete"></use></svg></span>
         <span class="tool-copy"><strong>Delete pages</strong><small>Remove unwanted PDF pages.</small></span>
+        <span class="tool-tag">Organize</span>
         <svg class="card-arrow" aria-hidden="true"><use href="#i-arrow"></use></svg>
       </button>
       <button class="tool-card" data-category="organize" data-name="add paginate pdf" aria-haspopup="dialog">
         <span class="tool-icon icon-violet"><svg aria-hidden="true"><use href="#i-number"></use></svg></span>
         <span class="tool-copy"><strong>Page numbers</strong><small>Number the pages of a PDF.</small></span>
+        <span class="tool-tag">Organize</span>
         <svg class="card-arrow" aria-hidden="true"><use href="#i-arrow"></use></svg>
       </button>
       <button class="tool-card" data-category="convert" data-name="extract copy txt" aria-haspopup="dialog">
         <span class="tool-icon icon-orange"><svg aria-hidden="true"><use href="#i-text"></use></svg></span>
         <span class="tool-copy"><strong>PDF to Text</strong><small>Extract plain text into a TXT file.</small></span>
+        <span class="tool-tag">Convert</span>
         <svg class="card-arrow" aria-hidden="true"><use href="#i-arrow"></use></svg>
       </button>
     </div>
@@ -141,6 +157,11 @@
         <span class="tool-icon icon-blue" id="converterToolIcon"><svg aria-hidden="true"><use href="#i-pdf-word"></use></svg></span>
         <div><div class="section-kicker">WORKSPACE TOOL</div><h2 id="converterTitle">PDF to Word</h2><p>Convert your PDF into an editable DOCX document.</p></div>
       </div>
+      <ol id="workflowSteps" class="workflow-steps" aria-label="Document workflow">
+        <li aria-current="step"><span>01</span> Choose files</li>
+        <li><span>02</span> Prepare</li>
+        <li><span>03</span> Download</li>
+      </ol>
       <div class="upload-zone" id="uploadZone">
         <div class="upload-symbol">↑</div>
         <strong>Choose a PDF file or drop it here</strong>
@@ -151,12 +172,12 @@
       <div class="selected-file" id="selectedFile" hidden><span class="selected-file-icon">PDF</span><div><strong id="selectedFileName"></strong><small id="selectedFileSize"></small></div><button id="removeFile" aria-label="Remove selected file">×</button></div>
       <ol id="fileOrder" hidden></ol>
       <div class="tool-options" id="toolOptions" hidden></div>
-      <div class="conversion-status" id="conversionStatus" aria-live="polite" hidden><div class="progress-track"><span id="progressBar"></span></div><p id="statusMessage">Preparing your document…</p></div>
+      <div class="conversion-status" id="conversionStatus" aria-live="polite" tabindex="-1" hidden><div class="progress-track"><span id="progressBar"></span></div><p id="statusMessage">Preparing your document…</p></div>
       <div class="converter-error" id="converterError" role="alert" hidden></div>
       <button class="convert-button" id="convertButton" disabled>Convert to Word <span>→</span></button>
       <p class="privacy-caption">Your files stay on this device.</p>
     </div>
   </section>
-  <script defer src="script.js?v=toolbox-2"></script>
+  <script defer src="script.js?v=toolbox-3"></script>
 </body>
 </html>

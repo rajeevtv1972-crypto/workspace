@@ -1,6 +1,7 @@
 const cards = [...document.querySelectorAll(".tool-card")];
 const search = document.getElementById("toolSearch");
 const emptyState = document.getElementById("emptyState");
+const toolCount = document.getElementById("toolCount");
 const filters = document.querySelector(".filters");
 const glider = document.getElementById("glider");
 let selectedFilter = filters.querySelector("[aria-pressed=true]");
@@ -23,6 +24,8 @@ function updateTools() {
     if (!card.hidden) visible++;
   });
   emptyState.hidden = visible !== 0;
+  const countText = visible === cards.length ? visible + " tools" : visible + " of " + cards.length + " tools";
+  if (toolCount.textContent !== countText) toolCount.textContent = countText;
 }
 
 function filterBy(button) {
@@ -99,6 +102,18 @@ let conversionComplete = false;
 let readyBlob = null;
 let readyFilename = "";
 let readyOption = null;
+
+function updateWorkflow() {
+  // This reflects the existing selection/conversion state without polling or
+  // altering processing, retries, result bytes, or the user's explicit download.
+  const current = conversionComplete && !convertButton.hidden ? 3 : chosenFiles.length ? 2 : 1;
+  document.querySelectorAll("#workflowSteps li").forEach((step, i) => {
+    const number = i + 1;
+    if (number === current) step.setAttribute("aria-current", "step");
+    else step.removeAttribute("aria-current");
+    step.classList.toggle("done", number < current);
+  });
+}
 
 // Keep browsing and searching independent of the conversion libraries.
 const libraries = {
@@ -178,10 +193,10 @@ function closeTool() {
   if (converting) return;
   resetTool();
   document.querySelectorAll("header,main,footer").forEach(node => node.inert = false);
-  openerCard.focus({preventScroll:true});
   overlay.classList.remove("open");
   overlay.setAttribute("aria-hidden", "true");
   document.body.style.overflow = "";
+  openerCard.focus({preventScroll:true});
 }
 function resetTool() {
   clearTimeout(rangeTimer);
@@ -208,6 +223,7 @@ function resetTool() {
   dialog.classList.remove("busy");
   document.getElementById("selectedFileName").textContent = "";
   document.getElementById("selectedFileSize").textContent = "";
+  updateWorkflow();
 }
 function renderToolOptions() {
   toolOptions.innerHTML = "";
@@ -2069,7 +2085,23 @@ cards.forEach(card=>card.addEventListener("click",()=>{
 closeButton.addEventListener("click",closeTool);
 overlay.addEventListener("click", event => { if(event.target === overlay) closeTool(); });
 document.addEventListener("keydown", event => {
-  if (event.key === "Escape" && overlay.classList.contains("open")) closeTool();
+  if (!overlay.classList.contains("open")) return;
+  if (event.key === "Escape") closeTool();
+  if (event.key === "Tab") {
+    // A single modal owns the keyboard, including during automatic conversion.
+    const targets = [...dialog.querySelectorAll('button:not(:disabled),input:not(:disabled),select:not(:disabled),a[href],[tabindex="0"]')].filter(el => el.getClientRects().length && !el.closest('[hidden],[inert]'));
+    if (!targets.length) {
+      event.preventDefault();
+      conversionStatus.focus();
+      return;
+    }
+    const first = targets[0], last = targets.at(-1), focused = document.activeElement;
+    if (event.shiftKey && (focused === first || !targets.includes(focused))) {
+      event.preventDefault(); last.focus();
+    } else if (!event.shiftKey && (focused === last || !targets.includes(focused))) {
+      event.preventDefault(); first.focus();
+    }
+  }
 });
 uploadZone.addEventListener("click", event => { if (event.target !== pdfInput) pdfInput.click(); });
 pdfInput.addEventListener("change",()=>{const files=[...pdfInput.files];pdfInput.value="";showFiles(files);});
@@ -2094,6 +2126,7 @@ toolOptions.addEventListener("input", event => {
   convertButton.hidden = true;
   converterError.hidden = true;
   conversionStatus.hidden = true;
+  updateWorkflow();
   rangeTimer = setTimeout(startProcessing, 240);
 });
 
@@ -2115,6 +2148,8 @@ async function startProcessing() {
   fileOrder.inert = true;
   document.getElementById("removeFile").disabled = true;
   pdfInput.disabled = true;
+  updateWorkflow();
+  if (!dialog.contains(document.activeElement) || uploadZone.contains(document.activeElement) || document.activeElement.disabled) conversionStatus.focus({preventScroll:true});
 
   try {
     await Promise.all((toolLibraries[activeTool] || ["PDFLib"]).map(loadLibrary));
@@ -2161,7 +2196,9 @@ async function startProcessing() {
     document.getElementById("removeFile").disabled = false;
     pdfInput.disabled = false;
     dialog.classList.remove("busy");
+    updateWorkflow();
     if (optionAtStart !== currentProcessingOption()) startProcessing();
+    else if (document.activeElement === conversionStatus && !convertButton.hidden && !convertButton.disabled) convertButton.focus({preventScroll:true});
   }
 }
 
