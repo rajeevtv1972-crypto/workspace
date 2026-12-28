@@ -87,7 +87,7 @@ const TOOL_CONFIG = {
   "Delete pages": { ...pageTool, description: "Choose pages to remove. The remaining pages stay in their original order." },
   "Page numbers": { ...pageTool, description: "Add numbers at the top or bottom center of every page, starting at 1." },
   "PDF to Text": { ...pageTool, description: "Save selectable text as a plain text file. For scans, use OCR PDF first." },
-  "PDF to Word": { accept: ".pdf,application/pdf", kind: "pdf", multiple: false, hint: "PDF · Up to 20 MB · 20 pages maximum", description: "Convert selectable PDF text into editable Word paragraphs and native tables. Scans need OCR first." },
+  "PDF to Word": { accept: ".pdf,application/pdf", kind: "pdf", multiple: false, hint: "PDF · Up to 20 MB · 20 pages maximum", description: "Convert selectable PDF text into editable Word paragraphs and native tables, including ruled and confidently aligned tables. Scans need OCR first." },
   "Merge PDF": { accept: ".pdf,application/pdf", kind: "pdf", multiple: true, hint: "Select 2–10 PDF files · Up to 20 MB each", description: "Combine multiple PDFs into one document." },
   "Split PDF": { ...pageTool, description: "Choose the pages you want in a new PDF." },
   "Compress PDF": { accept: ".pdf,application/pdf", kind: "pdf", multiple: false, hint: "PDF · Up to 20 MB · 50 pages maximum", description: "Reduce file size by rebuilding pages as optimized images." },
@@ -369,11 +369,12 @@ function getPDFLib() {
   if (!window.PDFLib) throw new Error("The PDF editing library could not load. Refresh the page and try again.");
   return window.PDFLib;
 }
-async function loadPdfJs(file) {
+async function loadPdfJs(file,{fontInfo=false}={}) {
   const reader = await getPdfJs();
   const task = reader.getDocument({
     data: new Uint8Array(await file.arrayBuffer()),
     isEvalSupported: false,
+    fontExtraProperties:fontInfo,
     isOffscreenCanvasSupported: false,
     disableWorkerRendering: true,
     cMapUrl: PDF_JS_ROOT + "cmaps/",
@@ -396,9 +397,9 @@ function getResolvedPdfFonts(page, content) {
       try {
         const font = page.commonObjs.get(key);
         resolved[key] = {
-          name: font?.name || key,
-          isBold: font?.isBold === true,
-          isItalic: font?.isItalic === true
+          name: font?.name || font?.fallbackName || key,
+          isBold: font?.isBold === true || font?.bold === true || font?.black === true,
+          isItalic: font?.isItalic === true || font?.italic === true
         };
       } catch (_) {
         resolved[key] = { name: key, isBold: false, isItalic: false };
@@ -454,8 +455,7 @@ function pdfAnnotationColorToWord(rgb) {
   return best;
 }
 
-function buildPdfMarkupAnnotationBoxes(annotations,pageView) {
-  const [xMin,yMin,xMax,yMax]=pageView;
+function buildPdfMarkupAnnotationBoxes(annotations,viewport) {
   const boxes=[];
   for(const annotation of annotations||[]) {
     const subtype=String(annotation.subtype||"");
@@ -465,8 +465,8 @@ function buildPdfMarkupAnnotationBoxes(annotations,pageView) {
     for(let i=0;i+7<quads.length;i+=8) {
       const xs=[],ys=[];
       for(let p=0;p<8;p+=2) {
-        xs.push(quads[i+p]-xMin);
-        ys.push(yMax-quads[i+p+1]);
+        const point=transformPdfPoint(viewport.transform,quads[i+p],quads[i+p+1]);
+        xs.push(point[0]);ys.push(point[1]);
       }
       boxes.push({
         subtype,
@@ -554,70 +554,29 @@ function sampleTextInk(imageData, rect, background) {
   return values.map(channel=>medianChannel(channel).toString(16).padStart(2,"0")).join("").toUpperCase();
 }
 
-function buildEditableTextItems(content, resolvedFonts, pageHeight, renderScale, imageData, context, excludedItems = new Set(), annotationBoxes = []) {
-  const output = [];
-  const {width:canvasWidth,height:canvasHeight} = context.canvas;
-  let maskedCount = 0;
-
-  for (const item of content.items || []) {
-    if (!item || excludedItems.has(item) || typeof item.str !== "string" || !item.str.trim()) continue;
-    const matrix = item.transform || [0,0,0,0,0,0];
-    const style = content.styles?.[item.fontName] || {};
-    const font = inferPdfFont(item,style,resolvedFonts[item.fontName]);
-    const baselineX = matrix[4] || 0;
-    const baselineY = pageHeight - (matrix[5] || 0);
-    const ascent = Math.max(0.55,Math.min(1.1,Math.abs(style.ascent ?? 0.82)));
-    const descent = Math.max(0.08,Math.min(0.45,Math.abs(style.descent ?? 0.22)));
-    const textHeight = Math.max(item.height || 0,font.size*(ascent+descent));
-    const textWidth = Math.max(item.width || 0,font.size*item.str.length*0.28);
-
-    // PDF coordinates are converted into page-relative top-left points.
-    const box = {
-      left: Math.max(0,baselineX),
-      top: Math.max(0,baselineY-font.size*ascent),
-      right: Math.min(canvasWidth/renderScale,baselineX+textWidth),
-      bottom: Math.min(canvasHeight/renderScale,baselineY+font.size*descent)
-    };
-    box.width = Math.max(1,box.right-box.left);
-    box.height = Math.max(1,box.bottom-box.top);
-
-    const canvasBox = {
-      left: box.left*renderScale-0.55,
-      top: box.top*renderScale-0.5,
-      right: box.right*renderScale+0.55,
-      bottom: box.bottom*renderScale+0.5
-    };
-    canvasBox.width = canvasBox.right-canvasBox.left;
-    canvasBox.height = canvasBox.bottom-canvasBox.top;
-
-    // Sample background and glyph color before any masking takes place.
-    const background = sampleLocalBackground(imageData,canvasBox);
-    const ink = sampleTextInk(imageData,canvasBox,background);
-    applyPdfMarkupToFont(font,box,annotationBoxes);
-
-    // Remove only the original glyph area. Page lines, table borders, logos,
-    // stamps and other non-text artwork remain in the rendered page layer.
-    const maskLeft = Math.max(0,Math.floor(canvasBox.left));
-    const maskTop = Math.max(0,Math.floor(canvasBox.top));
-    const maskRight = Math.min(canvasWidth,Math.ceil(canvasBox.right));
-    const maskBottom = Math.min(canvasHeight,Math.ceil(canvasBox.bottom));
-    if (maskRight > maskLeft && maskBottom > maskTop) {
-      context.fillStyle = "rgb("+background.join(",")+")";
-      context.fillRect(maskLeft,maskTop,maskRight-maskLeft,maskBottom-maskTop);
-      maskedCount++;
-    }
-
-    output.push({
-      text:item.str,
-      x:box.left,
-      y:box.top,
-      width:box.width,
-      height:box.height,
-      font,
-      color:ink
-    });
+function sampledWordColor(imageData, geometry, renderScale) {
+  // Neutral anti-aliased ink should remain black, not grey. Only retain
+  // clear saturated color from the actual glyphs; never make text invisible
+  // when a dark PDF background cannot be represented in Word.
+  const rect={left:geometry.x*renderScale,top:geometry.y*renderScale,
+    right:(geometry.x+geometry.width)*renderScale,bottom:(geometry.y+geometry.height)*renderScale};
+  rect.width=rect.right-rect.left;rect.height=rect.bottom-rect.top;
+  const background=sampleLocalBackground(imageData,rect);
+  const ink=sampleTextInk(imageData,rect,background);
+  const rgb=[0,2,4].map(i=>parseInt(ink.slice(i,i+2),16));
+  return Math.max(...rgb)-Math.min(...rgb)>=38&&Math.min(...rgb)<180&&Math.min(...background)>180?ink:"000000";
+}
+function buildEditableTextItems(content, resolvedFonts, viewport, renderScale, imageData, excludedItems = new Set(), annotationBoxes = []) {
+  const output=[];
+  for(const item of content.items||[]) {
+    if(!item||excludedItems.has(item)||typeof item.str!=="string"||!item.str.trim())continue;
+    const geometry=pdfItemGeometry(item,viewport,content.styles,resolvedFonts);
+    if(!geometry.visible)continue;
+    const box={left:geometry.x,top:geometry.y,right:geometry.x+geometry.width,bottom:geometry.y+geometry.height};
+    applyPdfMarkupToFont(geometry.font,box,annotationBoxes);
+    output.push({...geometry,text:item.str,color:sampledWordColor(imageData,geometry,renderScale)});
   }
-  return {items:output,maskedCount};
+  return {items:output};
 }
 
 function multiplyPdfMatrices(a, b) {
@@ -667,14 +626,14 @@ function mergePdfLineSegments(segments, orientation) {
   return merged;
 }
 
-function detectPdfTableRegions(operatorList, pageHeight, content) {
+function detectPdfTableRegions(operatorList, viewport, content, resolvedFonts, layout) {
   const OPS = pdfjsLib.OPS;
   if (!OPS || OPS.constructPath === undefined) return [];
 
   const horizontalSegments = [];
   const verticalSegments = [];
   const stateStack = [];
-  let matrix = [1,0,0,1,0,0];
+  let matrix = viewport.transform.slice();
 
   for (let i=0;i<operatorList.fnArray.length;i++) {
     const fn = operatorList.fnArray[i];
@@ -706,14 +665,14 @@ function detectPdfTableRegions(operatorList, pageHeight, content) {
       const b=transformPdfPoint(matrix,p2[0],p2[1]);
       if(Math.abs(a[1]-b[1])<=1.5 && Math.abs(a[0]-b[0])>=10) {
         const x0=Math.min(a[0],b[0]), x1=Math.max(a[0],b[0]);
-        const y=pageHeight-(a[1]+b[1])/2;
+        const y=(a[1]+b[1])/2;
         horizontalSegments.push({position:y,start:x0,end:x1});
       } else if(Math.abs(a[0]-b[0])<=1.5 && Math.abs(a[1]-b[1])>=7.5) {
         const y0=Math.min(a[1],b[1]), y1=Math.max(a[1],b[1]);
         verticalSegments.push({
           position:(a[0]+b[0])/2,
-          start:pageHeight-y1,
-          end:pageHeight-y0
+          start:y0,
+          end:y1
         });
       }
     };
@@ -737,10 +696,10 @@ function detectPdfTableRegions(operatorList, pageHeight, content) {
     }
   }
 
-  const horizontal = mergePdfLineSegments(horizontalSegments,"h")
-    .filter(line=>line.end-line.start>=65);
-  const vertical = mergePdfLineSegments(verticalSegments,"v");
-  if (horizontal.length < 2 || vertical.length < 3) return [];
+  const allHorizontal=mergePdfLineSegments(horizontalSegments,"h");
+  const horizontal=allHorizontal.filter(line=>line.end-line.start>=65);
+  const vertical=mergePdfLineSegments(verticalSegments,"v");
+  if (allHorizontal.length<2||vertical.length<3)return [];
 
   // A PDF may draw two adjacent tables with one shared/continuous vertical
   // rule. Connected-component detection merges those tables incorrectly.
@@ -846,13 +805,13 @@ function detectPdfTableRegions(operatorList, pageHeight, content) {
     "description","qty","quantity","rate","amount","total","hsn","sac",
     "uom","discount","part","labour","cgst","sgst","value","item","number"
   ];
-  return regions.filter(region => {
+  const legacy=regions.filter(region => {
     const text=(content?.items||[])
       .filter(item=>item && typeof item.str==="string" && item.str.trim())
       .filter(item=>{
-        const matrix=item.transform || [0,0,0,0,0,0];
-        const x=matrix[4] || 0;
-        const y=pageHeight-(matrix[5] || 0);
+        const g=pdfItemGeometry(item,viewport,content.styles,resolvedFonts);
+        const x=g.centerX;
+        const y=g.centerY;
         return x>=region.x0-4 && x<=region.x1+4 &&
           y>=region.y0-4 && y<=region.y1+4;
       })
@@ -884,28 +843,35 @@ function detectPdfTableRegions(operatorList, pageHeight, content) {
     }
     return false;
   });
+  const geometries=(content.items||[]).filter(x=>x?.str?.trim()).map(item=>({...pdfItemGeometry(item,viewport,content.styles,resolvedFonts),text:item.str})).filter(g=>g.visible);
+  // Use all painted horizontal segments (including partial row boundaries) for
+  // arbitrary ruled tables. Retain the historical invoice-specific parser for
+  // its well-tested forms, then handle other grids independently.
+  const generic=layout.detectRuledTables(allHorizontal,vertical,geometries,legacy);
+  return [...legacy,...generic].sort((a,b)=>a.y0-b.y0||a.x0-b.x0);
 }
 
-function pdfItemGeometry(item, pageHeight, styles, resolvedFonts) {
-  const matrix=item.transform || [0,0,0,0,0,0];
-  const style=styles?.[item.fontName] || {};
-  const font=inferPdfFont(item,style,resolvedFonts[item.fontName]);
-  const baselineX=matrix[4]||0;
-  const baselineY=pageHeight-(matrix[5]||0);
-  const ascent=Math.max(0.55,Math.min(1.1,Math.abs(style.ascent??0.82)));
-  const descent=Math.max(0.08,Math.min(0.45,Math.abs(style.descent??0.22)));
-  const width=Math.max(item.width||0,font.size*String(item.str||"").length*0.28);
-  const top=Math.max(0,baselineY-font.size*ascent);
-  const height=Math.max(item.height||0,font.size*(ascent+descent));
-  return {
-    x:Math.max(0,baselineX),
-    y:top,
-    width:Math.max(1,width),
-    height:Math.max(1,height),
-    centerX:baselineX+Math.max(1,width)/2,
-    centerY:top+Math.max(1,height)/2,
-    font
-  };
+function pdfItemGeometry(item, viewport, styles, resolvedFonts) {
+  const raw=item.transform||[0,0,0,0,0,0];
+  const matrix=multiplyPdfMatrices(viewport.transform,raw);
+  const style=styles?.[item.fontName]||{};
+  const font=inferPdfFont({...item,transform:matrix},style,resolvedFonts[item.fontName]);
+  const scale=Math.hypot(viewport.transform[0],viewport.transform[1])||1;
+  const ascent=Math.max(.55,Math.min(1.1,Math.abs(style.ascent??.82)));
+  const descent=Math.max(.08,Math.min(.45,Math.abs(style.descent??.22)));
+  const width=(Number.isFinite(item.width)&&item.width>0?item.width*scale:font.size*String(item.str||"").length*.28);
+  const xlen=Math.hypot(matrix[0],matrix[1])||1,ylen=Math.hypot(matrix[2],matrix[3])||1;
+  const along=[matrix[0]/xlen,matrix[1]/xlen],up=[matrix[2]/ylen,matrix[3]/ylen];
+  const corners=[];
+  for(const x of [0,width])for(const y of [-font.size*descent,font.size*ascent])
+    corners.push([matrix[4]+along[0]*x+up[0]*y,matrix[5]+along[1]*x+up[1]*y]);
+  const xs=corners.map(p=>p[0]),ys=corners.map(p=>p[1]);
+  const l=Math.min(...xs),r=Math.max(...xs),t=Math.min(...ys),b=Math.max(...ys);
+  const left=Math.max(0,l),right=Math.min(viewport.width,r),top=Math.max(0,t),bottom=Math.min(viewport.height,b);
+  const visible=right>left+.1&&bottom>top+.1;
+  return {x:left,y:top,width:Math.max(1,right-left),height:Math.max(1,bottom-top),
+    centerX:(left+right)/2,centerY:(top+bottom)/2,font,visible,
+    horizontal:Math.abs(along[1])<.12&&along[0]>.9};
 }
 
 function findPdfTableCellIndex(value, boundaries) {
@@ -973,7 +939,9 @@ function splitPdfTableTextAcrossColumns(item, geometry, region) {
   }));
 }
 
-function buildPdfTableBlocks(regions, content, resolvedFonts, pageHeight, renderScale, imageData, annotationBoxes = []) {
+function borderlessCellBorders(){return Object.fromEntries(["top","bottom","left","right"].map(k=>[k,{style:"nil",size:0,color:"FFFFFF"}]))}
+
+function buildPdfTableBlocks(regions, content, resolvedFonts, viewport, renderScale, imageData, annotationBoxes = [], layout) {
   const excludedItems=new Set();
   const tables=[];
 
@@ -984,8 +952,9 @@ function buildPdfTableBlocks(regions, content, resolvedFonts, pageHeight, render
 
     const cells=Array.from({length:rowCount},()=>Array.from({length:colCount},()=>[]));
     for(const item of content.items||[]) {
-      if(!item || typeof item.str!=="string" || !item.str.trim()) continue;
-      const geometry=pdfItemGeometry(item,pageHeight,content.styles,resolvedFonts);
+      if(!item || excludedItems.has(item) || typeof item.str!=="string" || !item.str.trim()) continue;
+      const geometry=pdfItemGeometry(item,viewport,content.styles,resolvedFonts);
+      if(!geometry.visible||!geometry.horizontal)continue;
       if(
         geometry.centerX<region.x0-1.5 ||
         geometry.centerX>region.x1+1.5 ||
@@ -996,19 +965,15 @@ function buildPdfTableBlocks(regions, content, resolvedFonts, pageHeight, render
       const row=findPdfTableCellIndex(geometry.centerY,region.rows);
       if(row<0) continue;
 
-      const chunks=splitPdfTableTextAcrossColumns(item,geometry,region);
+      // Keep text intact when the original PDF has a merged cell across columns.
+      const span=layout.locateCell(region,geometry);
+      const chunks=span&&span.colSpan>1&&geometry.x>=region.columns[span.c]-1&&geometry.x+geometry.width<=region.columns[span.c+span.colSpan]+1
+        ? [{text:item.str,geometry}]:splitPdfTableTextAcrossColumns(item,geometry,region);
+      const assignments=chunks.map(chunk=>({chunk,cell:layout.locateCell(region,chunk.geometry)}));
+      if(assignments.some(entry=>!entry.cell))continue;
       let assigned=false;
-      for(const chunk of chunks) {
-        const col=findPdfTableCellIndex(chunk.geometry.centerX,region.columns);
-        if(col<0) continue;
-        const inkBox={
-          left:chunk.geometry.x*renderScale-0.6,
-          top:chunk.geometry.y*renderScale-0.6,
-          right:(chunk.geometry.x+chunk.geometry.width)*renderScale+0.6,
-          bottom:(chunk.geometry.y+chunk.geometry.height)*renderScale+0.6,
-          width:chunk.geometry.width*renderScale+1.2,
-          height:chunk.geometry.height*renderScale+1.2
-        };
+      for(const {chunk,cell} of assignments) {
+        const col=cell.c;
         const annotationBox={
           left:chunk.geometry.x,
           top:chunk.geometry.y,
@@ -1016,10 +981,10 @@ function buildPdfTableBlocks(regions, content, resolvedFonts, pageHeight, render
           bottom:chunk.geometry.y+chunk.geometry.height
         };
         applyPdfMarkupToFont(chunk.geometry.font,annotationBox,annotationBoxes);
-        cells[row][col].push({
+        cells[cell.r][col].push({
           item:{...item,str:chunk.text},
           geometry:chunk.geometry,
-          color:sampleTextInk(imageData,inkBox,[255,255,255])
+          color:sampledWordColor(imageData,chunk.geometry,renderScale)
         });
         assigned=true;
       }
@@ -1030,6 +995,9 @@ function buildPdfTableBlocks(regions, content, resolvedFonts, pageHeight, render
     for(let r=0;r<rowCount;r++) {
       const docxCells=[];
       for(let c=0;c<colCount;c++) {
+        const cell=region.cells?.[r]?.[c]||{r,c,colSpan:1,rowSpan:1};
+        // docx 8.5's Table constructor inserts continuation cells for rowSpan.
+        if(cell.r!==r||cell.c!==c)continue;
         const entries=cells[r][c].sort((a,b)=>
           a.geometry.centerY-b.geometry.centerY || a.geometry.x-b.geometry.x
         );
@@ -1070,20 +1038,27 @@ function buildPdfTableBlocks(regions, content, resolvedFonts, pageHeight, render
               underline:entry.geometry.font.underline?{type:"single"}:undefined,
               strike:entry.geometry.font.strike||undefined,
               highlight:entry.geometry.font.highlight,
-              color:"000000"
+              color:entry.color||"000000"
             }));
             previousRight=Math.max(previousRight??0,entry.geometry.x+entry.geometry.width);
             referenceSize=Math.max(referenceSize,entry.geometry.font.size);
           }
           if(runs.length) {
             const paragraphAlignment =
-              region.kind==="totals"
+              region.kind==="borderless" ? "left"
+                : region.kind==="generic"
+                ? layout.cellAlignment(line.entries,region.columns[c],region.columns[c+cell.colSpan])
+                : region.kind==="totals"
                 ? (c===0 ? (docx.AlignmentType?.LEFT || "left") : (docx.AlignmentType?.RIGHT || "right"))
                 : region.kind==="amountWords"
                   ? (docx.AlignmentType?.LEFT || "left")
                   : (r===0 || c!==2 ? (docx.AlignmentType?.CENTER || "center") : (docx.AlignmentType?.LEFT || "left"));
+            const isGeneral=["generic","borderless"].includes(region.kind);
+            const leftIndent=isGeneral&&paragraphAlignment==="left"
+              ? Math.max(0,Math.round((Math.min(...line.entries.map(e=>e.geometry.x))-region.columns[c])*20)-26):0;
             paragraphs.push(new docx.Paragraph({
               alignment:paragraphAlignment,
+              indent:leftIndent?{left:leftIndent}:undefined,
               spacing:{before:0,after:0,line:Math.max(100,Math.round(referenceSize*23)),lineRule:"exact"},
               children:runs
             }));
@@ -1091,12 +1066,14 @@ function buildPdfTableBlocks(regions, content, resolvedFonts, pageHeight, render
         }
         if(!paragraphs.length) paragraphs.push(new docx.Paragraph({text:""}));
 
-        const cellWidth=Math.max(120,Math.round((region.columns[c+1]-region.columns[c])*20));
+        const cellWidth=Math.max(120,Math.round((region.columns[c+cell.colSpan]-region.columns[c])*20));
         docxCells.push(new docx.TableCell({
           width:{size:cellWidth,type:"dxa"},
+          columnSpan:cell.colSpan>1?cell.colSpan:undefined,
+          rowSpan:cell.rowSpan>1?cell.rowSpan:undefined,
           margins:{top:18,bottom:18,left:26,right:26},
           verticalAlign:"center",
-          borders:{
+          borders:region.kind==="borderless"?borderlessCellBorders():{
             top:{style:"single",size:4,color:"9A9A9A"},
             bottom:{style:"single",size:4,color:"9A9A9A"},
             left:{style:"single",size:4,color:"9A9A9A"},
@@ -1123,7 +1100,7 @@ function buildPdfTableBlocks(regions, content, resolvedFonts, pageHeight, render
       const rowHeight=Math.max(100,Math.round((region.rows[r+1]-region.rows[r])*20));
       rows.push(new docx.TableRow({
         height:{value:rowHeight,rule:"atLeast"},
-        tableHeader:r===0,
+        tableHeader:r===0&&!["generic","borderless"].includes(region.kind),
         cantSplit:true,
         children:docxCells
       }));
@@ -1143,7 +1120,7 @@ function buildPdfTableBlocks(regions, content, resolvedFonts, pageHeight, render
       layout:"fixed",
       alignment:"left",
       margins:{top:18,bottom:18,left:26,right:26},
-      borders:{
+      borders:region.kind==="borderless"?{...borderlessCellBorders(),insideHorizontal:{style:"nil",size:0},insideVertical:{style:"nil",size:0}}:{
         top:{style:"single",size:4,color:"8C8C8C"},
         bottom:{style:"single",size:4,color:"8C8C8C"},
         left:{style:"single",size:4,color:"8C8C8C"},
@@ -1153,7 +1130,7 @@ function buildPdfTableBlocks(regions, content, resolvedFonts, pageHeight, render
       },
       indent:{size:region.kind==="totals" ? 0 : Math.round(region.x0*20),type:"dxa"}
     });
-    tables.push({region,table});
+    tables.push({region,table,text:cells.flat(2).map(entry=>entry.item.str).join(" ").toLowerCase()});
   }
 
   return {tables,excludedItems};
@@ -1262,11 +1239,11 @@ async function pdfImageObjectToPng(imageObject) {
   return new Uint8Array(await png.arrayBuffer());
 }
 
-async function extractPdfImageBlocks(page, operatorList, pageHeight) {
+async function extractPdfImageBlocks(page, operatorList, viewport) {
   const OPS=pdfjsLib.OPS;
   if(!OPS) return [];
   const stack=[];
-  let matrix=[1,0,0,1,0,0];
+  let matrix=viewport.transform.slice();
   const paints=[];
 
   for(let i=0;i<operatorList.fnArray.length;i++) {
@@ -1310,7 +1287,7 @@ async function extractPdfImageBlocks(page, operatorList, pageHeight) {
     paints.push({
       bytes,
       x:x0,
-      y:pageHeight-y1,
+      y:y0,
       width:x1-x0,
       height:y1-y0
     });
@@ -1318,7 +1295,7 @@ async function extractPdfImageBlocks(page, operatorList, pageHeight) {
   return paints;
 }
 
-async function makePdfPageBackground(page, content, pageHeight, renderScale) {
+async function makePdfPageBackground(page, content, unitViewport, renderScale, layout) {
   const viewport = page.getViewport({scale:renderScale});
   const canvas = document.createElement("canvas");
   canvas.width = Math.ceil(viewport.width);
@@ -1335,22 +1312,25 @@ async function makePdfPageBackground(page, content, pageHeight, renderScale) {
   const operatorList=await page.getOperatorList();
   let annotations=[];
   try { annotations=await page.getAnnotations({intent:"display"}); } catch (_) {}
-  const annotationBoxes=buildPdfMarkupAnnotationBoxes(annotations,page.view);
-  const tableRegions=detectPdfTableRegions(operatorList,pageHeight,content);
+  const annotationBoxes=buildPdfMarkupAnnotationBoxes(annotations,unitViewport);
+  const tableRegions=detectPdfTableRegions(operatorList,unitViewport,content,resolvedFonts,layout);
+  const geometries=(content.items||[]).filter(item=>item?.str?.trim()).map(item=>({...pdfItemGeometry(item,unitViewport,content.styles,resolvedFonts),text:item.str})).filter(g=>g.visible);
+  tableRegions.push(...layout.detectBorderlessTables(geometries,tableRegions,unitViewport.width));
+  tableRegions.sort((a,b)=>a.y0-b.y0||a.x0-b.x0);
   const tableBlocks=buildPdfTableBlocks(
-    tableRegions,content,resolvedFonts,pageHeight,renderScale,originalPixels,annotationBoxes
+    tableRegions,content,resolvedFonts,unitViewport,renderScale,originalPixels,annotationBoxes,layout
   );
   const built=buildEditableTextItems(
-    content,resolvedFonts,pageHeight,renderScale,originalPixels,context,
+    content,resolvedFonts,unitViewport,renderScale,originalPixels,
     tableBlocks.excludedItems,annotationBoxes
   );
-  const images=await extractPdfImageBlocks(page,operatorList,pageHeight);
+  const images=await extractPdfImageBlocks(page,operatorList,unitViewport);
 
   // The rendered canvas is used only for text colour sampling. It is never
   // embedded as a page-sized picture in Word.
   canvas.width=1;
   canvas.height=1;
-  return {built,tables:tableBlocks.tables,images};
+  return {built,tables:tableBlocks.tables,images,textCount:geometries.length};
 }
 
 
@@ -1383,7 +1363,7 @@ function groupEditableItemsIntoLines(items) {
   return lines.sort((a,b)=>a.top-b.top);
 }
 
-function makeFlowTextParagraph(line) {
+function makeFlowTextParagraph(line,{modern=false,gap=0}={}) {
   const items=[...line.items].sort((a,b)=>a.x-b.x);
   if(!items.length) return null;
 
@@ -1392,19 +1372,19 @@ function makeFlowTextParagraph(line) {
   let previousRight=null;
 
   for(const item of items) {
-    if(previousRight===null) {
+    if(previousRight===null && item.x>=2 && !modern) {
       runs.push(new docx.TextRun({children:[new docx.Tab()]}));
       tabStops.push({
         type:docx.TabStopType?.LEFT || "left",
         position:Math.max(120,Math.round(item.x*20))
       });
-    } else {
+    } else if(previousRight!==null) {
       const gap=item.x-previousRight;
       if(gap>Math.max(8,item.font.size*0.7)) {
         runs.push(new docx.TextRun({children:[new docx.Tab()]}));
         tabStops.push({
           type:docx.TabStopType?.LEFT || "left",
-          position:Math.max(120,Math.round(item.x*20))
+          position:Math.max(0,Math.round(item.x*20))
         });
       } else if(gap>Math.max(1.5,item.font.size*0.12)) {
         runs.push(new docx.TextRun({text:" "}));
@@ -1420,7 +1400,7 @@ function makeFlowTextParagraph(line) {
       underline:item.font.underline?{type:"single"}:undefined,
       strike:item.font.strike||undefined,
       highlight:item.font.highlight,
-      color:"000000"
+      color:item.color||"000000"
     }));
     previousRight=Math.max(previousRight??0,item.x+item.width);
   }
@@ -1434,8 +1414,9 @@ function makeFlowTextParagraph(line) {
 
   return new docx.Paragraph({
     tabStops:uniqueTabs,
+    indent:modern?{left:Math.max(0,Math.round(items[0].x*20))}:undefined,
     spacing:{
-      before:0,
+      before:modern?Math.max(0,Math.round(gap*.84*20)):0,
       after:0,
       line:Math.max(100,Math.round(line.fontSize*21)),
       lineRule:"atLeast"
@@ -1457,7 +1438,8 @@ function makeVerticalSpacer(points) {
 
 async function pdfToWordEditable(file) {
   if (!window.docx) throw new Error("The Word generator could not load. Refresh the page and try again.");
-  const pdf = await loadPdfJs(file);
+  const layout=await import("./pdf-layout.mjs?v=1");
+  const pdf = await loadPdfJs(file,{fontInfo:true});
   if (pdf.numPages > 20) {
     await pdf.loadingTask.destroy();
     throw new Error("PDF-to-Word conversion is limited to 20 pages. Split the PDF into smaller files and convert each part.");
@@ -1466,6 +1448,7 @@ async function pdfToWordEditable(file) {
   const sections = [];
   let totalTextItems = 0;
   let totalNativeTables = 0;
+  let textlessPages=0;
 
   try {
     for(let pageNo=1;pageNo<=pdf.numPages;pageNo++) {
@@ -1477,7 +1460,7 @@ async function pdfToWordEditable(file) {
       const content=await page.getTextContent();
 
       const renderScale=Math.min(2.0,2200/Math.max(pageWidth,pageHeight));
-      const background=await makePdfPageBackground(page,content,pageHeight,renderScale);
+      const background=await makePdfPageBackground(page,content,viewport,renderScale,layout);
 
       const editableTables=background.tables||[];
       const pageText=(content.items||[])
@@ -1493,30 +1476,26 @@ async function pdfToWordEditable(file) {
       const expectsLabourTable=pageText.includes("labour") && pageText.includes("sac code");
       const expectsTotalsTable=pageText.includes("round off") && pageText.includes("grand total");
       const expectsAmountWordsTable=pageText.includes("amount in words");
-      const hasPartsTable=editableTables.some(entry=>entry.region.kind==="parts");
-      const hasLabourTable=editableTables.some(entry=>entry.region.kind==="labour");
-      const hasTotalsTable=editableTables.some(entry=>entry.region.kind==="totals");
-      const hasAmountWordsTable=editableTables.some(entry=>entry.region.kind==="amountWords");
-      if(
-        (hasTableStructureCue && editableTables.length===0) ||
-        (expectsPartsTable && !hasPartsTable) ||
-        (expectsLabourTable && !hasLabourTable) ||
-        (expectsTotalsTable && !hasTotalsTable) ||
-        (expectsAmountWordsTable && !hasAmountWordsTable)
-      ) {
-        throw new Error(
-          "This PDF contains structured invoice tables, but one or more tables could not be rebuilt as editable Word tables. " +
-          "The conversion was stopped rather than returning an incomplete document."
-        );
+      const hasPartsTable=editableTables.some(entry=>entry.region.kind==="parts"||/part\s+number/.test(entry.text)&&/\bhsn\b/.test(entry.text));
+      const hasLabourTable=editableTables.some(entry=>entry.region.kind==="labour"||/\bsac\s+code\b/.test(entry.text));
+      const hasTotalsTable=editableTables.some(entry=>entry.region.kind==="totals"||/round\s+off/.test(entry.text)&&/grand\s+total/.test(entry.text));
+      const hasAmountWordsTable=editableTables.some(entry=>entry.region.kind==="amountWords"||/amount\s+in\s+words/.test(entry.text));
+      if(hasTableStructureCue&&(
+        !editableTables.length||
+        (expectsPartsTable&&!hasPartsTable)||
+        (expectsLabourTable&&!hasLabourTable)||
+        (expectsTotalsTable&&!hasTotalsTable)||
+        (expectsAmountWordsTable&&!hasAmountWordsTable)
+      )) {
+        throw new Error("This PDF contains structured invoice tables, but one or more tables could not be confidently rebuilt. The conversion stopped rather than returning an incomplete document.");
       }
 
       totalNativeTables+=editableTables.length;
-      totalTextItems+=(content.items||[]).filter(item=>item&&typeof item.str==="string"&&item.str.trim()).length;
+      totalTextItems+=background.textCount;
+      if(!background.textCount)textlessPages++;
 
       const lines=groupEditableItemsIntoLines(background.built.items)
-        .filter(line => !/\bpage\s+\d+\s+of\s+\d+\b/i.test(
-          line.items.map(item=>item.text).join(" ")
-        ));
+        .filter(line => !(line.top>=pageHeight-38&&/^\s*page\s+\d+\s+of\s+\d+\s*$/i.test(line.items.map(item=>item.text).join(" "))));
       const blocks=[
         ...lines.map(line=>({type:"line",top:line.top,bottom:line.bottom,line})),
         ...editableTables.map(entry=>({
@@ -1530,13 +1509,14 @@ async function pdfToWordEditable(file) {
 
       const bodyChildren=[];
       let flowCursor=0;
+      const modernFlow=!editableTables.some(entry=>!["generic","borderless"].includes(entry.region.kind));
       for(const block of blocks) {
         const rawGap=Math.max(0,block.top-flowCursor);
-        const spacer=makeVerticalSpacer(block.kind==="amountWords" ? Math.min(rawGap,3) : rawGap);
+        const spacer=modernFlow&&block.type==="line"?null:makeVerticalSpacer(block.kind==="amountWords" ? Math.min(rawGap,3) : rawGap);
         if(spacer) bodyChildren.push(spacer);
 
         if(block.type==="line") {
-          const paragraph=makeFlowTextParagraph(block.line);
+          const paragraph=makeFlowTextParagraph(block.line,{modern:modernFlow,gap:rawGap});
           if(paragraph) bodyChildren.push(paragraph);
           flowCursor=Math.max(flowCursor,block.bottom);
         } else {
@@ -1601,18 +1581,20 @@ async function pdfToWordEditable(file) {
   }
 
   if(totalNativeTables===0) {
-    console.warn("Workspace PDF-to-Word: no ruled tables were detected on this document; text remains editable.");
+    console.warn("Workspace PDF-to-Word: no confident native tables were detected on this document; text remains editable.");
   }
 
   setProgress(94,"Packaging editable paragraphs and native Word tables…");
   const document=new docx.Document({
     creator:"Workspace PDF",
     title:safeBaseName(file.name),
-    description:"Editable conversion with normal Word paragraphs, native Word tables for detected ruled grids, and separate embedded image objects.",
+    description:"Editable conversion with normal Word paragraphs, native Word tables for detected ruled or regularly aligned grids, and separate embedded image objects.",
     sections
   });
 
-  return await docx.Packer.toBlob(document);
+  const blob=await docx.Packer.toBlob(document);
+  const summary=sections.length+" source page"+(sections.length===1?"":"s")+" · "+totalNativeTables+" editable table"+(totalNativeTables===1?"":"s")+(textlessPages?" · "+textlessPages+" page"+(textlessPages===1?" has":"s have")+" no selectable text":"");
+  return {blob,summary};
 }
 
 
@@ -2108,7 +2090,7 @@ async function ocrPDF(file) {
 async function runActiveTool(signal) {
   const file=chosenFiles[0];
   switch(activeTool){
-    case "PDF to Word": return {blob:await pdfToWordEditable(file),name:safeBaseName(file.name)+"-editable.docx"};
+    case "PDF to Word": return {...await pdfToWordEditable(file),name:safeBaseName(file.name)+"-editable.docx"};
     case "Merge PDF": return {blob:await mergePDF(chosenFiles),name:"merged-document.pdf"};
     case "Delete pages": return {blob:await splitPDF(file,true),name:safeBaseName(file.name)+"-remaining.pdf"};
     case "Page numbers": return {blob:await numberPages(file),name:safeBaseName(file.name)+"-numbered.pdf"};
@@ -2227,7 +2209,7 @@ async function startProcessing() {
     readyFilename = result.name;
     readyOption = optionAtStart;
     conversionComplete = true;
-    setProgress(100, "Ready to download · " + formatBytes(result.blob.size));
+    setProgress(100, "Ready to download · " + formatBytes(result.blob.size) + (result.summary?" · "+result.summary:""));
     convertButton.textContent = "Download";
     convertButton.disabled = false;
     convertButton.hidden = false;
